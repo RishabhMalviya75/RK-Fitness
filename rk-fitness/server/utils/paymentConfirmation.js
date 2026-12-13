@@ -1,0 +1,208 @@
+// One place that may turn a verified Razorpay payment into an Active membership.
+// Stage 4 calls it from POST /api/payments/verify; Stage 5's webhook must call the
+// same function so there is never a second activation pathway with different dates.
+const Membership = require('../models/Membership');
+const Payment = require('../models/Payment');
+const Plan = require('../models/Plan');
+const { computeMembershipWindow } = require('./membershipDates');
+
+class ConfirmationError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.name = 'ConfirmationError';
+    this.status = status;
+  }
+}
+
+const CAPTURED = 'captured';
+
+// Razorpay reports `amount` as an INTEGER in the smallest currency unit - paise for INR
+// (https://razorpay.com/docs/api/payments/fetch-with-id/: "The payment amount in currency
+// subunits. For example, for an amount of ₹1 enter 100."). Both sides are compared in paise,
+// exactly: a one-paise difference fails, and a rupee reading is never accepted as an
+// alternative (it would let a gateway that sent 999 for a 99900 order pass).
+const isMinorAmount = (value) => Number.isInteger(value) && value > 0;
+const sameMinorAmount = (gatewayAmount, storedAmount) =>
+  isMinorAmount(gatewayAmount) && isMinorAmount(storedAmount) && gatewayAmount === storedAmount;
+
+// Only a captured payment may activate. `authorized` means the money is not yet taken.
+const assertCaptured = (gatewayPayment) => {
+  const status = gatewayPayment && gatewayPayment.status;
+  if (status === CAPTURED) return;
+  if (!gatewayPayment) throw new ConfirmationError(502, 'Could not confirm the payment with the gateway');
+  throw new ConfirmationError(
+    409,
+    status === 'authorized'
+      ? 'The payment is authorized but not captured yet. Your membership activates once the payment is captured.'
+      : `The payment is not captured (status: ${status || 'unknown'}). No membership was activated.`
+  );
+};
+
+// Validates the local records against the gateway's view of the payment.
+// Nothing here trusts the request body for amount, currency or ids.
+const assertConsistent = (payment, gatewayPayment) => {
+  const gatewayOrderId = gatewayPayment.order_id;
+  if (gatewayOrderId && gatewayOrderId !== payment.razorpayOrderId) {
+    throw new ConfirmationError(409, 'The payment does not belong to this order');
+  }
+  const knownPaymentId = payment.razorpayPaymentId;
+  if (knownPaymentId && knownPaymentId !== gatewayPayment.id) {
+    throw new ConfirmationError(409, 'A different payment is already recorded for this order');
+  }
+  const gatewayAmount = gatewayPayment.amount;
+  if (!sameMinorAmount(gatewayAmount, payment.amount)) {
+    throw new ConfirmationError(409, 'The paid amount does not match the order amount');
+  }
+  const gatewayCurrency = gatewayPayment.currency;
+  if (gatewayCurrency && gatewayCurrency !== payment.currency) {
+    throw new ConfirmationError(409, 'The paid currency does not match the order currency');
+  }
+};
+
+// Loads the Payment owned by this user, with a clear error for each failure mode.
+// `expectedUserId` (Stage 5) lets the trusted webhook path prove ownership without a JWT:
+// the caller derives the user from our own stored Payment, never from the event payload.
+const findOwnedPayment = async ({ userId, razorpayOrderId, expectedUserId }) => {
+  const payment = await Payment.findOne({ razorpayOrderId });
+  if (!payment) throw new ConfirmationError(404, 'No payment order was found for this order id');
+  const owner = expectedUserId || userId;
+  if (!owner || payment.userId.toString() !== owner.toString()) {
+    // Same response as "not found": never reveal that another user's order exists.
+    throw new ConfirmationError(404, 'No payment order was found for this order id');
+  }
+  return payment;
+};
+
+// Activates the Pending membership this payment belongs to. The conditional update on
+// status:'Pending' is what makes duplicates and concurrent callers harmless: exactly one
+// of them can flip the row, and the loser performs no date arithmetic at all.
+const activateMembership = async ({ payment, durationInMonths, session }) => {
+  const membership = await Membership.findById(payment.membershipId).session(session || null);
+  if (!membership) throw new ConfirmationError(409, 'The membership for this payment no longer exists');
+  if (membership.userId.toString() !== payment.userId.toString()) {
+    throw new ConfirmationError(409, 'The payment and membership belong to different users');
+  }
+  if (membership.status !== 'Pending') {
+    // Already activated (idempotent replay) — report it without touching dates again.
+    return { membership, activated: false };
+  }
+
+  // D1: queue after the Active membership's endDate; otherwise start now.
+  const active = await Membership.findOne({
+    userId: membership.userId,
+    status: 'Active',
+    _id: { $ne: membership._id },
+  })
+    .sort({ endDate: -1 })
+    .session(session || null);
+
+  const { startDate, endDate } = computeMembershipWindow({
+    activeEndDate: active ? active.endDate : null,
+    durationInMonths,
+  });
+
+  const updated = await Membership.findOneAndUpdate(
+    { _id: membership._id, status: 'Pending' },
+    { $set: { status: 'Active', startDate, endDate } },
+    { new: true, session: session || null, context: 'query' }
+  );
+
+  if (!updated) {
+    // Another request won the race between our read and this update.
+    const current = await Membership.findById(membership._id).session(session || null);
+    return { membership: current, activated: false };
+  }
+  return { membership: updated, activated: true };
+};
+
+/**
+ * Confirms one Razorpay payment and activates its membership at most once.
+ *
+ * Returns { payment, membership, activated } — `activated: false` means the membership was
+ * already Active, so the call changed nothing but the Pending membership has been reached
+ * (the caller should answer idempotently). A replay of a captured payment whose membership is
+ * still Pending (the process died mid-confirmation) completes that activation and returns
+ * `activated: true`.
+ *
+ * `gatewayPayment` is the payment as fetched from Razorpay (or, in tests, a fixture with
+ * the same shape). `provenance` records how the confirmation arrived.
+ */
+const confirmPayment = async ({
+  userId,
+  expectedUserId,
+  razorpayOrderId,
+  razorpayPaymentId,
+  gatewayPayment,
+  provenance,
+}) => {
+  const payment = await findOwnedPayment({ userId, razorpayOrderId, expectedUserId });
+
+  if (payment.razorpayPaymentId && payment.razorpayPaymentId !== razorpayPaymentId) {
+    throw new ConfirmationError(409, 'A different payment is already recorded for this order');
+  }
+
+  const plan = await Plan.findById(payment.planId);
+  if (!plan) throw new ConfirmationError(409, 'The plan for this payment no longer exists');
+
+  // Replay: this exact payment is already confirmed. The gateway view is re-checked first
+  // (captured + consistent), so a forged or conflicting payment cannot trigger recovery.
+  if (payment.status === 'Captured' && payment.razorpayPaymentId === razorpayPaymentId) {
+    assertCaptured(gatewayPayment);
+    assertConsistent(payment, gatewayPayment);
+
+    // Self-heal: a crash between the payment claim and activation leaves Captured + Pending.
+    // activateMembership only flips a row that is still Pending, so a recovery activates once,
+    // never extends dates again, and racing replays cannot double-activate.
+    const { membership, activated } = await activateMembership({
+      payment,
+      durationInMonths: plan.durationInMonths,
+    });
+    return { payment, membership, activated };
+  }
+
+  assertCaptured(gatewayPayment);
+  assertConsistent(payment, gatewayPayment);
+
+  // Claim the payment atomically: only one caller can move it out of a non-Captured state.
+  const claimed = await Payment.findOneAndUpdate(
+    {
+      _id: payment._id,
+      status: { $in: ['Created', 'Pending'] },
+      $or: [{ razorpayPaymentId: { $exists: false } }, { razorpayPaymentId: null }, { razorpayPaymentId }],
+    },
+    { $set: { status: 'Captured', razorpayPaymentId, confirmedVia: provenance } },
+    { new: true }
+  );
+
+  if (!claimed) {
+    // Someone else confirmed it first; return the settled state idempotently.
+    const settled = await Payment.findById(payment._id);
+    if (settled && settled.status === 'Captured' && settled.razorpayPaymentId === razorpayPaymentId) {
+      // Same self-heal as the replay above: the winner may still be mid-activation.
+      const { membership, activated } = await activateMembership({
+        payment: settled,
+        durationInMonths: plan.durationInMonths,
+      });
+      return { payment: settled, membership, activated };
+    }
+    throw new ConfirmationError(409, 'This payment is already being processed');
+  }
+
+  try {
+    const { membership, activated } = await activateMembership({
+      payment: claimed,
+      durationInMonths: plan.durationInMonths,
+    });
+    return { payment: claimed, membership, activated };
+  } catch (error) {
+    // The membership could not be activated: put the payment back so a retry can succeed
+    // rather than leaving it Captured with nothing granted.
+    await Payment.updateOne(
+      { _id: claimed._id, status: 'Captured', razorpayPaymentId },
+      { $set: { status: 'Pending' }, $unset: { razorpayPaymentId: '' } }
+    ).catch(() => {});
+    throw error;
+  }
+};
+
+module.exports = { confirmPayment, ConfirmationError, sameMinorAmount, assertCaptured, assertConsistent };

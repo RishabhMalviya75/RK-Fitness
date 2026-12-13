@@ -1,0 +1,175 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Member Login — RK FITNESS</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#FF6B00',
+        'primary-hover': '#FF8533',
+        'on-primary': '#080808',
+        'primary-container': '#351000',
+        'on-primary-container': '#FFDBCC',
+        'surface': '#080808',
+        'surface-container-low': '#101010',
+        'surface-container': '#151515',
+        'surface-container-high': '#1F1F1F',
+        'on-surface': '#FFFFFF',
+        'on-surface-variant': '#A0A0A0',
+        'outline': '#2A2A2A',
+        'outline-variant': '#3D3D3D',
+        'success': '#22C55E',
+        'on-success': '#080808',
+        'warning': '#F59E0B',
+        'on-warning': '#080808',
+        'error': '#DC2626',
+        'on-error': '#FFFFFF',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '64px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Sofia Sans Extra Condensed"', 'sans-serif'],
+        'headline': ['"Sofia Sans Extra Condensed"', 'sans-serif'],
+        'title': ['"Alata"', 'sans-serif'],
+        'body': ['"Alata"', 'sans-serif'],
+        'label': ['"Alata"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-xl': ['72px', { lineHeight: '74px', letterSpacing: '-0.5px', fontWeight: '800' }],
+        'display-xl-mobile': ['32px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '800' }],
+        'display-lg': ['52px', { lineHeight: '56px', letterSpacing: '-0.25px', fontWeight: '800' }],
+        'display-lg-mobile': ['32px', { lineHeight: '36px', letterSpacing: '0px', fontWeight: '800' }],
+        'headline-lg': ['36px', { lineHeight: '42px', letterSpacing: '0px', fontWeight: '700' }],
+        'headline-lg-mobile': ['28px', { lineHeight: '32px', letterSpacing: '0px', fontWeight: '700' }],
+        'headline-md': ['28px', { lineHeight: '34px', letterSpacing: '0.25px', fontWeight: '700' }],
+        'title-lg': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '400' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'body-lg': ['16px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.5px', fontWeight: '400' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.5px', fontWeight: '400' }],
+        'mono-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'mono-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '250ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Alata&amp;family=Sofia+Sans+Extra+Condensed:wght@700;800&amp;family=Source+Code+Pro:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased min-h-[1024px] relative flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <!-- Background -->
+  <div class="fixed inset-0 z-0">
+    <img src="https://lh3.googleusercontent.com/aida/ALJJyrBmlXG9g63-PFtPWkWe4VZKcjaCJeEoIBOcoa4xMzHa8PSc-8G_fmcJPGyeQqnJ6HGS3qkn6tFv0CTf_x86XuliABV4R_SaS1PhTz0n6iBtymxsCx7t-sfviBjILhM_ZIQPteD8Cr65apOWjzd_v6yJql7-tiJK76ckoDvyLg67BrX4gOCKbTwqyvru2vGTxUKuaiBmlXZTF5G2_zDab32mXLXAFf5bVSuDOKtrp7B7kQ" alt class="w-full h-full object-cover">
+    <div class="absolute inset-0 bg-surface/85"></div>
+  </div>
+
+  <!-- Top Bar -->
+  <header class="relative z-10 max-w-7xl mx-auto w-full px-gutter-md md:px-page-margin h-20 flex items-center justify-between">
+    <a href="../homepage/Homepage.html" class="flex items-center gap-gutter-sm">
+      <span class="w-9 h-9 rounded bg-primary text-on-primary flex items-center justify-center font-headline text-headline-md" data-design-text-token="headline-md">RK</span>
+      <span class="font-headline text-headline-md text-on-surface tracking-wider" data-design-text-token="headline-md">RK FITNESS</span>
+    </a>
+    <a href="../homepage/Homepage.html" class="text-label-lg text-on-surface-variant hover:text-on-surface inline-flex items-center gap-1" data-design-text-token="label-lg">
+      <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_back</span>
+      <span>Back to Home</span>
+    </a>
+  </header>
+
+  <!-- Login Card -->
+  <main class="relative z-10 flex-1 flex items-center justify-center px-gutter-md py-gutter-xl">
+    <div class="w-full max-w-md bg-surface-container border border-outline rounded-lg p-gutter-xl flex flex-col gap-gutter-lg">
+      <div class="flex flex-col gap-gutter-xs">
+        <span class="text-label-sm uppercase tracking-widest text-primary" data-design-text-token="label-sm">Train Hard. Stay Strong.</span>
+        <h1 class="font-headline text-headline-lg-mobile md:text-headline-lg text-on-surface uppercase" data-design-text-token="headline-lg">Member Login</h1>
+        <p class="text-body-md text-on-surface-variant" data-design-text-token="body-md">Access your membership status, renewals, and payment history.</p>
+      </div>
+
+      <form class="flex flex-col gap-gutter-md" onsubmit="event.preventDefault(); window.location.href=&#39;../user-dashboard/UserDashboard.html&#39;;">
+        <label class="flex flex-col gap-gutter-xs">
+          <span class="text-label-lg text-on-surface" data-design-text-token="label-lg">Email Address</span>
+          <input type="email" required value="rohan.kulkarni@rkfitness.in" placeholder="member@rkfitness.in" class="w-full bg-surface-container-low border border-outline-variant focus:border-primary focus:ring-1 focus:ring-primary rounded px-gutter-md py-3 text-body-md text-on-surface placeholder:text-on-surface-variant">
+        </label>
+
+        <label class="flex flex-col gap-gutter-xs">
+          <span class="text-label-lg text-on-surface" data-design-text-token="label-lg">Password</span>
+          <div class="relative flex items-center">
+            <input id="login-password" type="password" required value="••••••••••••" placeholder="Enter your password" class="w-full bg-surface-container-low border border-outline-variant focus:border-primary focus:ring-1 focus:ring-primary rounded pl-gutter-md pr-12 py-3 text-body-md text-on-surface placeholder:text-on-surface-variant">
+            <button type="button" id="toggle-login-pw" aria-label="Toggle password visibility" class="absolute right-3 text-on-surface-variant hover:text-on-surface">
+              <span class="material-symbols-outlined text-title-md" aria-hidden="true">visibility</span>
+            </button>
+          </div>
+        </label>
+
+        <div class="flex items-center justify-between gap-gutter-sm">
+          <label class="inline-flex items-center gap-gutter-xs cursor-pointer">
+            <input type="checkbox" checked class="rounded border-outline-variant bg-surface-container-low text-primary focus:ring-primary">
+            <span class="text-body-md text-on-surface-variant" data-design-text-token="body-md">Remember Me</span>
+          </label>
+          <a href="#forgot" class="text-body-md text-primary hover:text-primary-hover" data-design-text-token="body-md">Forgot Password?</a>
+        </div>
+
+        <button type="submit" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="w-full inline-flex items-center justify-center bg-primary hover:bg-primary-hover text-on-primary font-body text-label-lg uppercase tracking-wider px-gutter-lg py-3.5 rounded transition-colors duration-state-change mt-gutter-xs">
+          <span data-design-text-token="label-lg">Login</span>
+        </button>
+      </form>
+
+      <p class="text-body-md text-on-surface-variant text-center" data-design-text-token="body-md">
+        Don&#39;t have an account? <a href="../register/UserRegistration.html" class="text-primary hover:text-primary-hover">Register</a>
+      </p>
+    </div>
+  </main>
+
+  <script>
+    const toggleBtn = document.getElementById('toggle-login-pw');
+    const pwInput = document.getElementById('login-password');
+    toggleBtn.addEventListener('click', () => {
+      const icon = toggleBtn.querySelector('.material-symbols-outlined');
+      const isPw = pwInput.type === 'password';
+      pwInput.type = isPw ? 'text' : 'password';
+      icon.textContent = isPw ? 'visibility_off' : 'visibility';
+    });
+  </script>
+
+
+</body></html>

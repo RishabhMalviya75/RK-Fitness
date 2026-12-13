@@ -1,0 +1,297 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Membership Plans — RK FITNESS</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'primary': '#FF6B00',
+        'primary-hover': '#FF8533',
+        'on-primary': '#080808',
+        'primary-container': '#351000',
+        'on-primary-container': '#FFDBCC',
+        'surface': '#080808',
+        'surface-container-low': '#101010',
+        'surface-container': '#151515',
+        'surface-container-high': '#1F1F1F',
+        'on-surface': '#FFFFFF',
+        'on-surface-variant': '#A0A0A0',
+        'outline': '#2A2A2A',
+        'outline-variant': '#3D3D3D',
+        'success': '#22C55E',
+        'on-success': '#080808',
+        'warning': '#F59E0B',
+        'on-warning': '#080808',
+        'error': '#DC2626',
+        'on-error': '#FFFFFF',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '64px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Sofia Sans Extra Condensed"', 'sans-serif'],
+        'headline': ['"Sofia Sans Extra Condensed"', 'sans-serif'],
+        'title': ['"Alata"', 'sans-serif'],
+        'body': ['"Alata"', 'sans-serif'],
+        'label': ['"Alata"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-xl': ['72px', { lineHeight: '74px', letterSpacing: '-0.5px', fontWeight: '800' }],
+        'display-xl-mobile': ['32px', { lineHeight: '36px', letterSpacing: '-0.25px', fontWeight: '800' }],
+        'display-lg': ['52px', { lineHeight: '56px', letterSpacing: '-0.25px', fontWeight: '800' }],
+        'display-lg-mobile': ['32px', { lineHeight: '36px', letterSpacing: '0px', fontWeight: '800' }],
+        'headline-lg': ['36px', { lineHeight: '42px', letterSpacing: '0px', fontWeight: '700' }],
+        'headline-lg-mobile': ['28px', { lineHeight: '32px', letterSpacing: '0px', fontWeight: '700' }],
+        'headline-md': ['28px', { lineHeight: '34px', letterSpacing: '0.25px', fontWeight: '700' }],
+        'title-lg': ['20px', { lineHeight: '28px', letterSpacing: '0px', fontWeight: '400' }],
+        'title-md': ['16px', { lineHeight: '24px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'body-lg': ['16px', { lineHeight: '26px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '22px', letterSpacing: '0.1px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0.5px', fontWeight: '400' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.5px', fontWeight: '400' }],
+        'mono-lg': ['24px', { lineHeight: '30px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'mono-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '250ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Alata&amp;family=Sofia+Sans+Extra+Condensed:wght@700;800&amp;family=Source+Code+Pro:wght@600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>.material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }</style>
+</head>
+<body class="bg-surface text-on-surface font-body antialiased min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+  <!-- Navbar -->
+  <header class="sticky top-0 z-50 bg-surface border-b border-outline">
+    <div class="max-w-7xl mx-auto px-gutter-md md:px-page-margin h-20 flex items-center justify-between gap-gutter-md">
+      <a href="../homepage/Homepage.html" class="flex items-center gap-gutter-sm shrink-0">
+        <span class="w-9 h-9 rounded bg-primary text-on-primary flex items-center justify-center font-headline text-headline-md" data-design-text-token="headline-md">RK</span>
+        <div class="flex flex-col">
+          <span class="font-headline text-headline-md text-on-surface tracking-wider leading-none" data-design-text-token="headline-md">RK FITNESS</span>
+          <span class="text-label-sm text-primary tracking-widest uppercase leading-none" data-design-text-token="label-sm">Train Hard. Stay Strong.</span>
+        </div>
+      </a>
+
+      <nav aria-label="Primary Navigation" class="hidden lg:flex items-center gap-gutter-lg">
+        <a href="../homepage/Homepage.html#home" class="text-label-lg text-on-surface-variant hover:text-on-surface transition-colors duration-state-change" data-design-text-token="label-lg">Home</a>
+        <a href="../homepage/Homepage.html#about" class="text-label-lg text-on-surface-variant hover:text-on-surface transition-colors duration-state-change" data-design-text-token="label-lg">About</a>
+        <a href="../homepage/Homepage.html#facilities" class="text-label-lg text-on-surface-variant hover:text-on-surface transition-colors duration-state-change" data-design-text-token="label-lg">Facilities</a>
+        <a href="Membership.html" class="text-label-lg text-primary transition-colors duration-state-change" data-design-text-token="label-lg">Membership</a>
+        <a href="../homepage/Homepage.html#trainers" class="text-label-lg text-on-surface-variant hover:text-on-surface transition-colors duration-state-change" data-design-text-token="label-lg">Trainers</a>
+        <a href="../homepage/Homepage.html#contact" class="text-label-lg text-on-surface-variant hover:text-on-surface transition-colors duration-state-change" data-design-text-token="label-lg">Contact</a>
+      </nav>
+
+      <div class="hidden lg:flex items-center gap-gutter-sm shrink-0">
+        <a href="../login/Login.html" data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" class="inline-flex items-center justify-center bg-surface-container hover:bg-surface-container-high text-on-surface border border-outline-variant hover:border-primary font-body text-label-lg uppercase tracking-wider px-gutter-md py-2.5 rounded transition-colors duration-state-change">
+          <span data-design-text-token="label-lg">Login</span>
+        </a>
+        <a href="../register/UserRegistration.html" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="inline-flex items-center justify-center bg-primary hover:bg-primary-hover text-on-primary font-body text-label-lg uppercase tracking-wider px-gutter-lg py-3 rounded transition-colors duration-state-change">
+          <span data-design-text-token="label-lg">Join Now</span>
+        </a>
+      </div>
+
+      <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" class="lg:hidden inline-flex items-center justify-center w-10 h-10 rounded bg-surface-container border border-outline text-on-surface">
+        <span class="material-symbols-outlined" aria-hidden="true">menu</span>
+      </button>
+    </div>
+
+    <div id="mobile-menu" class="hidden lg:hidden bg-surface-container border-t border-outline px-gutter-md py-gutter-lg">
+      <nav aria-label="Mobile Navigation" class="flex flex-col gap-gutter-md">
+        <a href="../homepage/Homepage.html#home" class="text-label-lg text-on-surface" data-design-text-token="label-lg">Home</a>
+        <a href="../homepage/Homepage.html#about" class="text-label-lg text-on-surface" data-design-text-token="label-lg">About</a>
+        <a href="../homepage/Homepage.html#facilities" class="text-label-lg text-on-surface" data-design-text-token="label-lg">Facilities</a>
+        <a href="Membership.html" class="text-label-lg text-primary" data-design-text-token="label-lg">Membership</a>
+        <a href="../homepage/Homepage.html#trainers" class="text-label-lg text-on-surface" data-design-text-token="label-lg">Trainers</a>
+        <a href="../homepage/Homepage.html#contact" class="text-label-lg text-on-surface" data-design-text-token="label-lg">Contact</a>
+        <div class="grid grid-cols-2 gap-gutter-sm pt-gutter-sm border-t border-outline">
+          <a href="../login/Login.html" class="inline-flex items-center justify-center bg-surface border border-outline-variant text-on-surface text-label-lg uppercase py-2.5 rounded" data-design-text-token="label-lg">Login</a>
+          <a href="../register/UserRegistration.html" class="inline-flex items-center justify-center bg-primary text-on-primary text-label-lg uppercase py-2.5 rounded" data-design-text-token="label-lg">Join Now</a>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <main class="flex-1 py-section">
+    <div class="max-w-7xl mx-auto px-gutter-md md:px-page-margin flex flex-col gap-gutter-xl">
+      <!-- Page Header -->
+      <div class="max-w-2xl flex flex-col gap-gutter-md">
+        <span class="text-label-sm uppercase tracking-widest text-primary" data-design-text-token="label-sm">RK FITNESS Memberships</span>
+        <h1 class="font-headline text-display-xl-mobile md:text-display-xl text-on-surface uppercase text-balance" data-design-text-token="display-xl">
+          CHOOSE YOUR TRAINING COMMITMENT.
+        </h1>
+        <p class="text-body-lg text-on-surface-variant text-pretty" data-design-text-token="body-lg">
+          Every tier includes full access to our 18,000 sq ft performance floor, calibrated strength equipment, and certified floor coaches. No hidden joining fees.
+        </p>
+      </div>
+
+      <!-- Pricing Cards -->
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-gutter-lg items-stretch">
+        <!-- Monthly -->
+        <article data-component-id="card-action" data-component-type="card" data-component-variant="action" class="bg-surface-container border border-outline rounded-lg p-gutter-xl flex flex-col justify-between gap-gutter-xl">
+          <div class="flex flex-col gap-gutter-lg">
+            <div class="flex flex-col gap-gutter-xs">
+              <h2 class="font-headline text-headline-lg-mobile md:text-headline-lg text-on-surface uppercase" data-design-text-token="headline-lg">Monthly</h2>
+              <p class="text-body-md text-on-surface-variant" data-design-text-token="body-md">Flexible month-to-month access</p>
+            </div>
+
+            <div class="flex items-center gap-gutter-sm pb-gutter-lg border-b border-outline">
+              <span class="font-mono text-display-lg-mobile md:text-display-lg text-on-surface tabular-nums" data-design-text-token="display-lg">₹999</span>
+              <span class="text-body-md text-on-surface-variant" data-design-text-token="body-md">/ 1 Month</span>
+            </div>
+
+            <ul class="flex flex-col gap-gutter-md">
+              <li class="flex items-start gap-gutter-sm text-body-md text-on-surface-variant" data-design-text-token="body-md"><span class="material-symbols-outlined text-primary shrink-0" aria-hidden="true">check_circle</span>Full gym floor, strength &amp; cardio zones</li>
+              <li class="flex items-start gap-gutter-sm text-body-md text-on-surface-variant" data-design-text-token="body-md"><span class="material-symbols-outlined text-primary shrink-0" aria-hidden="true">check_circle</span>Locker room &amp; shower amenities</li>
+              <li class="flex items-start gap-gutter-sm text-body-md text-on-surface-variant" data-design-text-token="body-md"><span class="material-symbols-outlined text-primary shrink-0" aria-hidden="true">check_circle</span>Initial movement &amp; equipment orientation</li>
+              <li class="flex items-start gap-gutter-sm text-body-md text-on-surface-variant" data-design-text-token="body-md"><span class="material-symbols-outlined text-primary shrink-0" aria-hidden="true">check_circle</span>Digital member portal access</li>
+            </ul>
+          </div>
+
+          <a href="../register/UserRegistration.html" class="w-full inline-flex items-center justify-center bg-surface-container-high hover:bg-primary text-on-surface hover:text-on-primary border border-outline-variant hover:border-primary font-body text-label-lg uppercase tracking-wider px-gutter-lg py-3 rounded transition-colors duration-state-change">
+            <span data-design-text-token="label-lg">Join Membership</span>
+          </a>
+        </article>
+
+        <!-- Half Yearly -->
+        <article data-component-id="card-action" data-component-type="card" data-component-variant="action" class="bg-surface-container border border-outline rounded-lg p-gutter-xl flex flex-col justify-between gap-gutter-xl">
+          <div class="flex flex-col gap-gutter-lg">
+            <div class="flex flex-col gap-gutter-xs">
+              <h2 class="font-headline text-headline-lg-mobile md:text-headline-lg text-on-surface uppercase" data-design-text-token="headline-lg">Half Yearly</h2>
+              <p class="text-body-md text-on-surface-variant" data-design-text-token="body-md">Consistent 6-month transformation</p>
+            </div>
+
+            <div class="flex items-center gap-gutter-sm pb-gutter-lg border-b border-outline">
+              <span class="font-mono text-display-lg-mobile md:text-display-lg text-on-surface tabular-nums" data-design-text-token="display-lg">₹4,999</span>
+              <span class="text-body-md text-on-surface-variant" data-design-text-token="body-md">/ 6 Months</span>
+            </div>
+
+            <ul class="flex flex-col gap-gutter-md">
+              <li class="flex items-start gap-gutter-sm text-body-md text-on-surface-variant" data-design-text-token="body-md"><span class="material-symbols-outlined text-primary shrink-0" aria-hidden="true">check_circle</span>All Monthly plan benefits included</li>
+              <li class="flex items-start gap-gutter-sm text-body-md text-on-surface-variant" data-design-text-token="body-md"><span class="material-symbols-outlined text-primary shrink-0" aria-hidden="true">check_circle</span>2 guided personal training sessions</li>
+              <li class="flex items-start gap-gutter-sm text-body-md text-on-surface-variant" data-design-text-token="body-md"><span class="material-symbols-outlined text-primary shrink-0" aria-hidden="true">check_circle</span>Unlimited group conditioning classes</li>
+              <li class="flex items-start gap-gutter-sm text-body-md text-on-surface-variant" data-design-text-token="body-md"><span class="material-symbols-outlined text-primary shrink-0" aria-hidden="true">check_circle</span>15-day membership freeze option</li>
+            </ul>
+          </div>
+
+          <a href="../register/UserRegistration.html" class="w-full inline-flex items-center justify-center bg-surface-container-high hover:bg-primary text-on-surface hover:text-on-primary border border-outline-variant hover:border-primary font-body text-label-lg uppercase tracking-wider px-gutter-lg py-3 rounded transition-colors duration-state-change">
+            <span data-design-text-token="label-lg">Join Membership</span>
+          </a>
+        </article>
+
+        <!-- Yearly (Prominent) -->
+        <article data-component-id="card-action" data-component-type="card" data-component-variant="action" class="bg-surface-container border-2 border-primary rounded-lg p-gutter-xl flex flex-col justify-between gap-gutter-xl">
+          <div class="flex flex-col gap-gutter-lg">
+            <div class="flex flex-col gap-gutter-xs">
+              <div class="flex items-center justify-between gap-gutter-sm">
+                <h2 class="font-headline text-headline-lg-mobile md:text-headline-lg text-on-surface uppercase" data-design-text-token="headline-lg">Yearly</h2>
+                <span data-component-id="badge-status" data-component-type="badge" data-component-variant="status" class="bg-primary text-on-primary font-body text-label-sm uppercase tracking-wider px-3 py-1 rounded-full" data-design-text-token="label-sm">Recommended</span>
+              </div>
+              <p class="text-body-md text-on-primary-container" data-design-text-token="body-md">Best value · Save ₹2,989 annually</p>
+            </div>
+
+            <div class="flex items-center gap-gutter-sm pb-gutter-lg border-b border-outline">
+              <span class="font-mono text-display-lg-mobile md:text-display-lg text-primary tabular-nums" data-design-text-token="display-lg">₹8,999</span>
+              <span class="text-body-md text-on-surface-variant" data-design-text-token="body-md">/ 12 Months</span>
+            </div>
+
+            <ul class="flex flex-col gap-gutter-md">
+              <li class="flex items-start gap-gutter-sm text-body-md text-on-surface" data-design-text-token="body-md"><span class="material-symbols-outlined text-primary shrink-0" aria-hidden="true">check_circle</span>Unlimited 12-month all-zone club access</li>
+              <li class="flex items-start gap-gutter-sm text-body-md text-on-surface" data-design-text-token="body-md"><span class="material-symbols-outlined text-primary shrink-0" aria-hidden="true">check_circle</span>4 personal training sessions &amp; custom split</li>
+              <li class="flex items-start gap-gutter-sm text-body-md text-on-surface" data-design-text-token="body-md"><span class="material-symbols-outlined text-primary shrink-0" aria-hidden="true">check_circle</span>Quarterly InBody composition &amp; strength audit</li>
+              <li class="flex items-start gap-gutter-sm text-body-md text-on-surface" data-design-text-token="body-md"><span class="material-symbols-outlined text-primary shrink-0" aria-hidden="true">check_circle</span>Dedicated locker &amp; 30-day freeze privilege</li>
+              <li class="flex items-start gap-gutter-sm text-body-md text-on-surface" data-design-text-token="body-md"><span class="material-symbols-outlined text-primary shrink-0" aria-hidden="true">check_circle</span>2 guest passes per month</li>
+            </ul>
+          </div>
+
+          <a href="../register/UserRegistration.html" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="w-full inline-flex items-center justify-center bg-primary hover:bg-primary-hover text-on-primary font-body text-label-lg uppercase tracking-wider px-gutter-lg py-3 rounded transition-colors duration-state-change">
+            <span data-design-text-token="label-lg">Join Membership</span>
+          </a>
+        </article>
+      </div>
+
+      <!-- Trust Bar -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-gutter-lg bg-surface-container border border-outline rounded-lg p-gutter-xl">
+        <div class="flex items-center gap-gutter-md">
+          <span class="material-symbols-outlined text-primary text-headline-md" aria-hidden="true">verified</span>
+          <div>
+            <p class="text-title-md text-on-surface" data-design-text-token="title-md">Zero Hidden Fees</p>
+            <p class="text-body-md text-on-surface-variant" data-design-text-token="body-md">Transparent INR pricing with instant digital receipts.</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-gutter-md">
+          <span class="material-symbols-outlined text-primary text-headline-md" aria-hidden="true">ac_unit</span>
+          <div>
+            <p class="text-title-md text-on-surface" data-design-text-token="title-md">Flexible Freeze</p>
+            <p class="text-body-md text-on-surface-variant" data-design-text-token="body-md">Pause your plan when travelling on 6 &amp; 12 month tiers.</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-gutter-md">
+          <span class="material-symbols-outlined text-primary text-headline-md" aria-hidden="true">workspace_premium</span>
+          <div>
+            <p class="text-title-md text-on-surface" data-design-text-token="title-md">Certified Coaches</p>
+            <p class="text-body-md text-on-surface-variant" data-design-text-token="body-md">Floor guidance included on every training shift.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Footer -->
+  <footer class="bg-surface border-t border-outline py-gutter-xl">
+    <div class="max-w-7xl mx-auto px-gutter-md md:px-page-margin flex flex-col sm:flex-row items-center justify-between gap-gutter-md">
+      <div class="flex items-center gap-gutter-sm">
+        <span class="font-headline text-headline-md text-on-surface" data-design-text-token="headline-md">RK FITNESS</span>
+        <span class="text-label-sm text-primary uppercase" data-design-text-token="label-sm">Train Hard. Stay Strong.</span>
+      </div>
+      <p class="text-label-sm text-on-surface-variant" data-design-text-token="label-sm">© 2026 RK FITNESS. All rights reserved.</p>
+    </div>
+  </footer>
+
+  <script>
+    const menuBtn = document.getElementById('mobile-menu-btn');
+    const mobileMenu = document.getElementById('mobile-menu');
+    menuBtn.addEventListener('click', () => {
+      const isHidden = mobileMenu.classList.toggle('hidden');
+      menuBtn.setAttribute('aria-expanded', String(!isHidden));
+    });
+  </script>
+
+
+</body></html>
