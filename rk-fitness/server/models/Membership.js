@@ -15,7 +15,7 @@ const membershipSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-membershipSchema.pre('validate', function ensureMembershipDates(next) {
+membershipSchema.pre('validate', function ensureMembershipDates(next, ...args) {
   if (this.status !== 'Pending') {
     if (!this.startDate || !this.endDate) {
       return next(new Error('Active and Expired memberships require startDate and endDate'));
