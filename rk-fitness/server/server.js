@@ -5,6 +5,7 @@ const helmet = require('helmet');
 
 const { buildCorsOptions } = require('./config/cors');
 const { connectDB, getDbState } = require('./config/db');
+const { createEnsureDatabase } = require('./middleware/dbMiddleware');
 const { notFound, errorHandler } = require('./middleware/errorMiddleware');
 const authRoutes = require('./routes/authRoutes');
 const userRoutes = require('./routes/userRoutes');
@@ -43,6 +44,11 @@ app.get('/api/health', (req, res) => {
     timestamp: new Date().toISOString(),
   });
 });
+
+// Health stays above this line so it can always report the database state, even when it is
+// unreachable. Every route below needs MongoDB: on a serverless host this establishes the
+// cached connection first (a no-op when already connected, as in standalone mode).
+app.use(createEnsureDatabase());
 
 // Public and signature-verified; must come before the /api/payments router, which requires a JWT.
 app.use('/api/payments', webhookRoutes);

@@ -3,8 +3,25 @@ import axios from 'axios';
 const TOKEN_KEY = 'rkf_token';
 const PERSIST_KEY = 'rkf_persist';
 
+const DEV_API_URL = 'http://localhost:5000/api';
+
+// One place that decides the API base URL. A production build must never fall back to
+// localhost silently: if VITE_API_URL is missing there, the app fails loudly instead of
+// sending real traffic to a machine that is not running. The localhost fallback stays for
+// development only. Exported so the three cases can be tested without a real build.
+export const resolveApiBaseUrl = (env = import.meta.env) => {
+  const configured = env && env.VITE_API_URL;
+  if (configured) return configured;
+  if (env && env.PROD) {
+    throw new Error(
+      'VITE_API_URL must be configured for production builds: set it to the deployed backend URL including /api'
+    );
+  }
+  return DEV_API_URL;
+};
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:5000/api',
+  baseURL: resolveApiBaseUrl(),
   withCredentials: true,
 });
 
