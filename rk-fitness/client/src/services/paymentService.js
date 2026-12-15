@@ -30,6 +30,31 @@ export const createOrder = async (planId) => {
   }
 };
 
+// The caller's own unpaid checkout, if it is still inside the server's 30-minute window.
+// The order details are returned so Razorpay Checkout can be reopened without a new order.
+export const getPendingCheckout = async () => {
+  try {
+    const { data } = await api.get('/payments/pending');
+    return data.pending || null;
+  } catch (error) {
+    throw new Error(getApiErrorMessage(error, 'Could not load your pending checkout.'));
+  }
+};
+
+// Owner-only cancellation of an unpaid checkout. The Payment audit row is preserved by
+// the server; this only closes the checkout intent.
+export const cancelPendingCheckout = async (membershipId) => {
+  try {
+    const { data } = await api.post('/payments/cancel', membershipId ? { membershipId } : {});
+    return data;
+  } catch (error) {
+    const wrapped = new Error(getApiErrorMessage(error, 'Could not cancel the pending checkout.'));
+    wrapped.status = error.response?.status;
+    wrapped.code = error.response?.data?.code;
+    throw wrapped;
+  }
+};
+
 // User-scoped and read-only. The server already caps this at 50, newest first.
 export const getPaymentHistory = async () => {
   try {

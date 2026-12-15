@@ -6,8 +6,21 @@ import { formatDate, formatDurationMonths } from '../../utils/formatters.js';
 
 const STATUS_VARIANT = {
   Active: 'success',
+  current: 'success',
   Pending: 'warning',
+  pending: 'warning',
   Expired: 'neutral',
+  expired: 'neutral',
+  scheduled: 'primary',
+  closed: 'neutral',
+};
+
+// Status alone cannot tell a current term from a paid future renewal. The API's date-derived
+// state does that; fall back to the stored status for older responses.
+const statusLabel = (membership) => {
+  if (membership.state === 'scheduled') return 'Scheduled';
+  if (membership.state === 'closed') return 'Closed';
+  return membership.status;
 };
 
 const planLabel = (plan) => {
@@ -137,8 +150,10 @@ function MembershipHistorySection() {
                 {planLabel(membership.plan)}
               </td>
               <td className="px-gutter-lg py-gutter-md">
-                <StatusBadge variant={STATUS_VARIANT[membership.status] || 'neutral'}>
-                  {membership.status}
+                <StatusBadge
+                  variant={STATUS_VARIANT[membership.state] || STATUS_VARIANT[membership.status] || 'neutral'}
+                >
+                  {statusLabel(membership)}
                 </StatusBadge>
               </td>
               <td className="px-gutter-lg py-gutter-md font-mono text-mono-md text-on-surface-variant tabular-nums">

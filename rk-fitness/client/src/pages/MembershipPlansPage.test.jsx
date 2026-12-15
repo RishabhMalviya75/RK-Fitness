@@ -7,11 +7,15 @@ import { MemoryRouter } from 'react-router-dom';
 
 const createOrder = vi.fn();
 const verifyPayment = vi.fn();
+const getPendingCheckout = vi.fn();
+const cancelPendingCheckout = vi.fn();
 const openCheckout = vi.fn();
 
 vi.mock('../services/paymentService.js', () => ({
   createOrder: (...args) => createOrder(...args),
   verifyPayment: (...args) => verifyPayment(...args),
+  getPendingCheckout: (...args) => getPendingCheckout(...args),
+  cancelPendingCheckout: (...args) => cancelPendingCheckout(...args),
 }));
 vi.mock('../utils/razorpayCheckout.js', () => ({
   openCheckout: (...args) => openCheckout(...args),
@@ -20,7 +24,6 @@ vi.mock('../utils/razorpayCheckout.js', () => ({
 vi.mock('../services/planService.js', () => ({
   getPlans: () => Promise.resolve([{ id: 'plan1', name: 'Monthly', durationInMonths: 1, price: 999 }]),
 }));
-vi.mock('../services/membershipService.js', () => ({ getMyMembership: () => Promise.resolve(null) }));
 vi.mock('../context/AuthContext.jsx', () => ({
   useAuth: () => ({ isAuthenticated: true, user: { name: 'T', email: 't@example.test', phone: '+919999999991' } }),
 }));
@@ -67,8 +70,11 @@ beforeEach(() => {
   cleanup();
   createOrder.mockReset();
   verifyPayment.mockReset();
+  getPendingCheckout.mockReset();
+  cancelPendingCheckout.mockReset();
   openCheckout.mockReset();
   createOrder.mockResolvedValue(ORDER);
+  getPendingCheckout.mockResolvedValue(null);
 });
 
 const activeResponse = (activated = true) => ({
@@ -213,5 +219,65 @@ describe('Checkout -> /api/payments/verify', () => {
     expect(screen.queryByText(/membership is now active/i)).toBeNull();
     expect(screen.queryByText(/Membership Active/i)).toBeNull();
     expect(screen.getByText(/Do not pay again/i)).toBeTruthy();
+  });
+});
+
+describe('Pending checkout resume and cancellation', () => {
+  const PENDING = {
+    membershipId: 'm1',
+    status: 'Pending',
+    createdAt: '2026-01-01T00:00:00.000Z',
+    expiresAt: '2099-01-01T00:30:00.000Z',
+    plan: { id: 'plan1', name: 'Monthly', durationInMonths: 1 },
+    paymentStatus: 'Created',
+    canResume: true,
+    order: ORDER,
+  };
+
+  test('resume reopens the same order and never creates a second payment', async () => {
+    getPendingCheckout.mockResolvedValue(PENDING);
+    openCheckout.mockResolvedValue({ status: 'submitted', payment: CHECKOUT_OK });
+    verifyPayment.mockResolvedValue(activeResponse(true));
+    renderPage();
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /Complete payment/i }));
+
+    await waitFor(() => expect(verifyPayment).toHaveBeenCalledTimes(1));
+    expect(createOrder).not.toHaveBeenCalled();
+    expect(openCheckout).toHaveBeenCalledTimes(1);
+    expect(openCheckout.mock.calls[0][0].order).toEqual(ORDER);
+    expect(await screen.findByText(/membership is now active/i)).toBeTruthy();
+    expect(screen.queryByText(/Payment Pending/i)).toBeNull();
+  });
+
+  test('cancelling a pending checkout clears the banner and keeps the user on the page', async () => {
+    getPendingCheckout.mockResolvedValue(PENDING);
+    cancelPendingCheckout.mockResolvedValue({ success: true, cancelled: true });
+    renderPage();
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /Cancel pending purchase/i }));
+
+    await waitFor(() => expect(cancelPendingCheckout).toHaveBeenCalledWith('m1'));
+    expect(await screen.findByText(/Pending checkout cancelled/i)).toBeTruthy();
+    expect(screen.queryByText(/Payment Pending/i)).toBeNull();
+    expect(verifyPayment).not.toHaveBeenCalled();
+  });
+
+  test('an expired checkout is reported without claiming a payment was never made', async () => {
+    getPendingCheckout.mockResolvedValue(PENDING);
+    cancelPendingCheckout.mockRejectedValue(
+      Object.assign(new Error('expired'), { status: 410, code: 'PENDING_PURCHASE_EXPIRED' })
+    );
+    renderPage();
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /Cancel pending purchase/i }));
+
+    expect(
+      await screen.findByText(/If you completed a payment, it will still be confirmed automatically/i)
+    ).toBeTruthy();
+    expect(screen.queryByText(/Payment Pending/i)).toBeNull();
   });
 });

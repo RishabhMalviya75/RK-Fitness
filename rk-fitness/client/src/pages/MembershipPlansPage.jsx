@@ -6,8 +6,12 @@ import PlanCard from '../components/common/PlanCard.jsx';
 import Button from '../components/common/Button.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { getPlans } from '../services/planService.js';
-import { getMyMembership } from '../services/membershipService.js';
-import { createOrder, verifyPayment } from '../services/paymentService.js';
+import {
+  createOrder,
+  verifyPayment,
+  getPendingCheckout,
+  cancelPendingCheckout,
+} from '../services/paymentService.js';
 import { openCheckout } from '../utils/razorpayCheckout.js';
 
 const TRUST_HIGHLIGHTS = [
@@ -35,8 +39,9 @@ function MembershipPlansPage() {
   const [plans, setPlans] = useState([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
-  const [pendingPlan, setPendingPlan] = useState(null);
+  const [pendingCheckout, setPendingCheckout] = useState(null);
   const [submittingId, setSubmittingId] = useState(null);
+  const [cancelling, setCancelling] = useState(false);
   const [notice, setNotice] = useState('');
   const [actionError, setActionError] = useState('');
   // Kept so a failed confirmation can be retried with the SAME payment, never a new one.
@@ -63,7 +68,7 @@ function MembershipPlansPage() {
         setActionError('');
         setVerifiedMembership(verified.membership);
         setUnverifiedPayment(null);
-        setPendingPlan(null);
+        setPendingCheckout(null);
       } else {
         setNotice('');
         setActionError(
@@ -88,6 +93,27 @@ function MembershipPlansPage() {
     confirmPaymentDetails(unverifiedPayment);
   };
 
+  // Checkout's callback is not proof of payment, so every close/failure path keeps the
+  // pending checkout visible and leaves confirmation to the server.
+  const finishCheckout = async ({ planName, order, result }) => {
+    if (result.status === 'submitted') {
+      const kept = { planName, order, payment: result.payment };
+      setUnverifiedPayment(kept);
+      await confirmPaymentDetails(kept);
+    } else if (result.status === 'failed') {
+      const reason = result.error?.description;
+      setActionError(
+        reason
+          ? `Payment failed: ${reason}. No membership was activated.`
+          : 'Payment failed. No membership was activated. Please try again.'
+      );
+    } else {
+      setActionError(
+        `Checkout was closed before payment. Your ${planName} purchase is still pending and can be completed from this page.`
+      );
+    }
+  };
+
   const loadPlans = useCallback(async () => {
     setLoading(true);
     setLoadError('');
@@ -104,22 +130,25 @@ function MembershipPlansPage() {
     loadPlans();
   }, [loadPlans]);
 
-  // A member can only have one unpaid purchase at a time; surface it on the page.
-  useEffect(() => {
+  const refreshPendingCheckout = useCallback(async () => {
     if (!isAuthenticated) {
-      setPendingPlan(null);
-      return;
+      setPendingCheckout(null);
+      return null;
     }
-    let cancelled = false;
-    getMyMembership()
-      .then((membership) => {
-        if (!cancelled && membership?.status === 'Pending') setPendingPlan(membership);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+    try {
+      const pending = await getPendingCheckout();
+      setPendingCheckout(pending);
+      return pending;
+    } catch {
+      // The page still works without the resume banner; the server enforces all policy.
+      return null;
+    }
   }, [isAuthenticated]);
+
+  // A member can have only one unpaid purchase; surface the server's resume view.
+  useEffect(() => {
+    refreshPendingCheckout();
+  }, [refreshPendingCheckout]);
 
   const handleSelect = async (plan) => {
     setNotice('');
@@ -132,43 +161,113 @@ function MembershipPlansPage() {
 
     // Guard against a second submission from a double click or the modal being reopened.
     if (submittingId) return;
+    if (pendingCheckout || unverifiedPayment) {
+      setActionError('You already have a pending purchase. Complete it or cancel it below.');
+      return;
+    }
     setSubmittingId(plan.id);
     try {
       const order = await createOrder(plan.id);
+
+      // Keep the resume data locally for the modal's closed/failed paths; the server
+      // remains the source of truth and /payments/pending can rebuild this later.
+      setPendingCheckout({
+        membershipId: order.membershipId,
+        status: 'Pending',
+        plan: { name: plan.name },
+        canResume: true,
+        order,
+      });
 
       const result = await openCheckout({
         order,
         prefill: { name: user?.name || '', email: user?.email || '', contact: user?.phone || '' },
       });
+      await finishCheckout({ planName: plan.name, order, result });
+      // Replace the local resume view with the server's (expiry time, latest payment state).
+      if (result.status !== 'submitted') await refreshPendingCheckout();
+    } catch (error) {
+      setActionError(error.message);
+      // A 409 or an already-expired checkout is repaired by the server's own view.
+      await refreshPendingCheckout();
+    } finally {
+      setSubmittingId(null);
+    }
+  };
 
-      setPendingPlan({
-        plan: { name: plan.name },
-        status: 'Pending',
-        membershipId: order.membershipId,
+  const resumePendingCheckout = async () => {
+    if (!pendingCheckout || cancelling) return;
+    if (!pendingCheckout.canResume || !pendingCheckout.order) {
+      setActionError('This pending checkout cannot be resumed. Cancel it to start a new purchase.');
+      await refreshPendingCheckout();
+      return;
+    }
+    if (submittingId) return;
+
+    setNotice('');
+    setActionError('');
+    setSubmittingId('resume');
+    try {
+      const result = await openCheckout({
+        order: pendingCheckout.order,
+        prefill: { name: user?.name || '', email: user?.email || '', contact: user?.phone || '' },
       });
-
-      if (result.status === 'submitted') {
-        // Checkout's callback is not proof of payment. Only the server's answer may claim
-        // activation, and the details are kept so a retry reuses them instead of paying again.
-        const kept = { planName: plan.name, order, payment: result.payment };
-        setUnverifiedPayment(kept);
-        await confirmPaymentDetails(kept);
-      } else if (result.status === 'failed') {
-        const reason = result.error?.description;
-        setActionError(
-          reason
-            ? `Payment failed: ${reason}. No membership was activated.`
-            : 'Payment failed. No membership was activated. Please try again.'
-        );
-      } else {
-        setActionError(
-          `Checkout was closed before payment. Your ${plan.name} purchase is still pending and can be completed from this page.`
-        );
-      }
+      await finishCheckout({
+        planName: pendingCheckout.plan?.name || pendingCheckout.order.planName || 'membership',
+        order: pendingCheckout.order,
+        result,
+      });
+      // A dismissal may hide that the checkout crossed its 30-minute window.
+      if (result.status !== 'submitted') await refreshPendingCheckout();
     } catch (error) {
       setActionError(error.message);
     } finally {
       setSubmittingId(null);
+    }
+  };
+
+  const cancelPending = async () => {
+    if (!pendingCheckout?.membershipId || cancelling || submittingId) return;
+    setNotice('');
+    setActionError('');
+    setCancelling(true);
+    try {
+      const response = await cancelPendingCheckout(pendingCheckout.membershipId);
+      setPendingCheckout(null);
+      if (unverifiedPayment) {
+        // The checkout is closed, but a payment attempt may still be confirmed later.
+        setActionError(
+          'Pending checkout cancelled. If you already completed a payment, retry its confirmation below — do not pay again.'
+        );
+      } else {
+        setNotice(
+          response.alreadyClosed
+            ? 'This pending checkout was already closed.'
+            : 'Pending checkout cancelled.'
+        );
+      }
+    } catch (error) {
+      if (error.code === 'PENDING_PURCHASE_EXPIRED' || error.status === 410) {
+        setPendingCheckout(null);
+        if (unverifiedPayment) {
+          setActionError(
+            'This checkout expired. If you completed a payment, retry its confirmation below — do not pay again.'
+          );
+        } else {
+          setNotice(
+            'This pending checkout expired. If you completed a payment, it will still be confirmed automatically.'
+          );
+        }
+      } else if (error.code === 'PAYMENT_ALREADY_CAPTURED') {
+        setActionError(
+          'This purchase has already been paid and cannot be cancelled. Check your dashboard for its status.'
+        );
+        await refreshPendingCheckout();
+      } else {
+        setActionError(error.message);
+      }
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -225,13 +324,41 @@ function MembershipPlansPage() {
             </div>
           ) : null}
 
-          {pendingPlan && !verifiedMembership ? (
+          {pendingCheckout && !verifiedMembership ? (
             <div className="border border-outline bg-surface-container rounded-lg p-gutter-lg" role="status">
               <p className="text-label-sm uppercase tracking-widest text-primary">Payment Pending</p>
               <p className="text-body-md text-on-surface-variant pt-gutter-xs">
-                You have a pending {pendingPlan.plan?.name || ''} purchase. It activates after
-                payment is verified. Only one pending purchase is allowed at a time.
+                You have a pending {pendingCheckout.plan?.name || 'membership'} purchase.{' '}
+                {pendingCheckout.canResume
+                  ? 'It activates only after payment is verified. Only one pending purchase is allowed at a time.'
+                  : 'A payment for this checkout is being confirmed. Do not pay again; refresh the status in a moment.'}
               </p>
+              {pendingCheckout.canResume && pendingCheckout.expiresAt ? (
+                <p className="text-body-sm text-on-surface-variant pt-gutter-xs">
+                  Complete it before{' '}
+                  {new Date(pendingCheckout.expiresAt).toLocaleTimeString('en-IN', {
+                    hour: 'numeric',
+                    minute: '2-digit',
+                  })}
+                  . After that the checkout expires and you can start a new purchase.
+                </p>
+              ) : null}
+              <div className="flex flex-wrap gap-gutter-md pt-gutter-md">
+                {pendingCheckout.canResume && pendingCheckout.order ? (
+                  <Button onClick={resumePendingCheckout} disabled={Boolean(submittingId) || cancelling}>
+                    {submittingId === 'resume' ? 'Opening payment...' : 'Complete payment'}
+                  </Button>
+                ) : (
+                  <Button variant="card" onClick={refreshPendingCheckout}>
+                    Refresh status
+                  </Button>
+                )}
+                {pendingCheckout.canResume ? (
+                  <Button variant="card" onClick={cancelPending} disabled={cancelling || Boolean(submittingId)}>
+                    {cancelling ? 'Cancelling...' : 'Cancel pending purchase'}
+                  </Button>
+                ) : null}
+              </div>
             </div>
           ) : null}
 
@@ -269,11 +396,13 @@ function MembershipPlansPage() {
                       ? 'Opening payment...'
                       : submittingId
                         ? 'Please wait...'
-                        : pendingPlan || unverifiedPayment
+                        : pendingCheckout || unverifiedPayment
                           ? 'Payment pending'
                           : 'Choose Plan'
                   }
-                  onSelect={submittingId ? undefined : handleSelect}
+                  onSelect={
+                    submittingId || pendingCheckout || unverifiedPayment ? undefined : handleSelect
+                  }
                 />
               ))}
             </div>
