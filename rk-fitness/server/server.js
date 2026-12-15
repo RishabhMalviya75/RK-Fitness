@@ -14,7 +14,7 @@ const membershipRoutes = require('./routes/membershipRoutes');
 const paymentRoutes = require('./routes/paymentRoutes');
 const webhookRoutes = require('./routes/webhookRoutes');
 const adminRoutes = require('./routes/adminRoutes');
-const { seedAdmin } = require('./utils/seedAdmin');
+const { maybeSeedAdmin } = require('./utils/startupAdmin');
 
 dotenv.config();
 
@@ -65,14 +65,25 @@ app.use(errorHandler);
 
 if (require.main === module) {
   const start = async () => {
+    let connected = false;
     try {
       await connectDB();
+      connected = true;
       console.log('MongoDB connected');
-      const admin = await seedAdmin();
-      if (admin.created) console.log('Admin account seeded');
     } catch (error) {
       console.error(`MongoDB connection failed: ${error.message}`);
       process.exitCode = 1;
+    }
+
+    // Optional provisioning, separate from the connection: a missing or partial admin
+    // configuration is skipped with a log (never sets process.exitCode, never blocks the
+    // server), and a seeding failure is reported without stopping the API either.
+    if (connected) {
+      try {
+        await maybeSeedAdmin();
+      } catch (error) {
+        console.error(`Admin seeding failed: ${error.message}`);
+      }
     }
 
     app.listen(PORT, () => {
