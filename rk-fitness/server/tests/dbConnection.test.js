@@ -56,6 +56,7 @@ test('the ensure-database middleware blocks the route when connecting fails', as
     connect: async () => {
       throw failure;
     },
+    ensureIndexes: async () => {},
   });
 
   let nextArgument = 'not called';
@@ -67,10 +68,14 @@ test('the ensure-database middleware blocks the route when connecting fails', as
 
 test('the ensure-database middleware connects once when disconnected', async () => {
   let connects = 0;
+  let indexRuns = 0;
   const middleware = createEnsureDatabase({
     isReady: () => false,
     connect: async () => {
       connects += 1;
+    },
+    ensureIndexes: async () => {
+      indexRuns += 1;
     },
   });
 
@@ -79,15 +84,20 @@ test('the ensure-database middleware connects once when disconnected', async () 
     nextCalls += 1;
   });
   assert.equal(connects, 1);
+  assert.equal(indexRuns, 1, 'a cold connection reconciles payment indexes once');
   assert.equal(nextCalls, 1, 'next() without an error lets the request continue');
 });
 
 test('the ensure-database middleware skips connecting when already connected', async () => {
   let connects = 0;
+  let indexRuns = 0;
   const middleware = createEnsureDatabase({
     isReady: () => true,
     connect: async () => {
       connects += 1;
+    },
+    ensureIndexes: async () => {
+      indexRuns += 1;
     },
   });
 
@@ -96,6 +106,7 @@ test('the ensure-database middleware skips connecting when already connected', a
     nextCalls += 1;
   });
   assert.equal(connects, 0, 'a ready connection is not reopened');
+  assert.equal(indexRuns, 0, 'a warm connection does not rerun index setup');
   assert.equal(nextCalls, 1);
 });
 

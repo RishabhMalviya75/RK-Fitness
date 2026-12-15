@@ -106,8 +106,9 @@ test.after(async () => {
 });
 
 test.beforeEach(() => {
-  // Every handler call checks isTestMode() before touching the client.
+  process.env.PAYMENT_PROVIDER = 'razorpay';
   process.env.RAZORPAY_KEY_ID = 'rzp_test_stub0000000000001';
+  process.env.RAZORPAY_KEY_SECRET = 'payments-test-key-secret-not-real';
   razorpay.setClient(stubClient());
 });
 

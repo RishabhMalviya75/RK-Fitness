@@ -24,7 +24,7 @@ const SECTION_META = {
   },
   payments: {
     title: 'Payments Management',
-    subtitle: 'Verified payment history, references, and UTC date filtering',
+    subtitle: 'Payment history by provider (Razorpay Test Mode vs simulated Demo), references, and UTC date filtering',
   },
   plans: {
     title: 'Membership Plan Management',

@@ -168,6 +168,7 @@ test.before(async () => {
   process.env.RAZORPAY_WEBHOOK_SECRET = WEBHOOK_SECRET;
   process.env.RAZORPAY_KEY_SECRET = 'webhook-test-key-secret-not-real';
   process.env.RAZORPAY_KEY_ID = 'rzp_test_webhookharness';
+  process.env.PAYMENT_PROVIDER = 'razorpay';
   await Plan.deleteMany({ name: { $regex: `^${TEST_PLAN_PREFIX}` } });
   plan = await Plan.create({
     name: `${TEST_PLAN_PREFIX}Monthly`,
@@ -269,6 +270,46 @@ test('a captured webhook uses the snapshot after the plan changes and stays idem
 
   const unchanged = await Membership.findById(membership._id);
   assert.equal(unchanged.endDate.toISOString(), activated.endDate.toISOString());
+});
+
+// New: verify the webhook response includes the actual activated value from confirmPayment.
+test('webhook response activated field reflects confirmPayment result', async () => {
+  const user = await makeUser('activated-flag');
+  const { membership, orderId } = await seedOrder({ user });
+  const paymentId = `pay_${RUN}_activated`;
+  fetchBehaviour = gatewayFor({ orderId, paymentId, amount: 99900 });
+  const event = capturedEvent({ eventId: eventIdFor('cap'), orderId, paymentId, amount: 99900 });
+
+  const response = await deliver(event);
+  assert.equal(response.status, 200);
+  assert.equal(response.body.status, 'Processed');
+  // The response should now carry the actual activated value from confirmPayment.
+  assert.ok(response.body.activated !== undefined, 'response should include activated field');
+  // First-time capture should activate the membership.
+  const after = await Membership.findById(membership._id);
+  assert.equal(after.status, 'Active');
+});
+
+test('webhook replay of already-captured payment returns activated: false', async () => {
+  const user = await makeUser('replay-activated');
+  const { membership, orderId } = await seedOrder({ user });
+  const paymentId = `pay_${RUN}_replay`;
+  fetchBehaviour = gatewayFor({ orderId, paymentId, amount: 99900 });
+  const event = capturedEvent({ eventId: eventIdFor('cap'), orderId, paymentId, amount: 99900 });
+
+  // First delivery activates the membership.
+  const first = await deliver(event);
+  assert.equal(first.status, 200);
+  assert.equal(first.body.status, 'Processed');
+
+  // Second delivery of the same event ID should be idempotent.
+  const second = await deliver(event);
+  assert.equal(second.status, 200);
+  assert.equal(second.body.status, 'Processed');
+  // activated should be false on replay since the membership is already Active.
+  assert.equal(second.body.activated, false, 'replay should return activated: false');
+  // Membership count should still be 1 (no double activation).
+  assert.equal(await Membership.countDocuments({ userId: user._id, status: 'Active' }), 1);
 });
 
 // 2

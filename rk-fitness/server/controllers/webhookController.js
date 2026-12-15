@@ -109,7 +109,7 @@ const handleCaptured = async ({ row, orderId, paymentId, payload }) => {
   // revives a closed Pending row, and capture always wins over expiry.
   await expireStalePendingMemberships({ membershipId: payment.membershipId });
 
-  await confirmPayment({
+  const confirmResult = await confirmPayment({
     expectedUserId: payment.userId,
     razorpayOrderId: payment.razorpayOrderId,
     razorpayPaymentId: paymentId || gatewayPayment.id,
@@ -117,7 +117,7 @@ const handleCaptured = async ({ row, orderId, paymentId, payload }) => {
     provenance: 'webhook',
   });
 
-  return { status: 'Processed', paymentStatus: 'Captured', activated: true };
+  return { status: 'Processed', paymentStatus: 'Captured', activated: confirmResult.activated };
 };
 
 const handleFailed = async ({ orderId, paymentId }) => {
@@ -235,12 +235,13 @@ const receiveWebhook = async (req, res) => {
     if (claimed.duplicate) {
       // Processed/Ignored and a final failure are done and acknowledged. A live Processing row
       // belongs to another delivery right now: not acknowledged, since it may still fail.
+      // On replay/duplicate, the activation is a no-op: the membership is already Active.
       const settled = ['Processed', 'Ignored'].includes(claimed.row.status);
       const finalFailure = claimed.row.status === 'Failed' && !claimed.row.retryable;
       const done = settled || finalFailure;
       return res
         .status(done ? 200 : 500)
-        .json({ success: done, status: done ? claimed.row.status : 'Retry' });
+        .json({ success: done, status: done ? claimed.row.status : 'Retry', activated: false });
     }
   } catch (error) {
     if (error && error.code === 11000) {
@@ -285,7 +286,7 @@ const receiveWebhook = async (req, res) => {
     }
   ).catch(() => {});
 
-  return res.status(200).json({ success: true, status: outcome.status });
+  return res.status(200).json({ success: true, status: outcome.status, activated: outcome.activated });
 };
 
 module.exports = { receiveWebhook, ENGINE };

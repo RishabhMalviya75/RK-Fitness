@@ -42,8 +42,11 @@ process.env.NODE_ENV = 'test';
 
 const TEST_EMAIL_PATTERN = /^test\.[a-z0-9._-]+@example\.test$/;
 
+const { ensurePaymentIndexes } = require('../config/paymentIndexes');
+
 const connectTestDb = async () => {
   await mongoose.connect(TEST_URI, { serverSelectionTimeoutMS: 15000 });
+  await ensurePaymentIndexes();
   return mongoose.connection;
 };
 

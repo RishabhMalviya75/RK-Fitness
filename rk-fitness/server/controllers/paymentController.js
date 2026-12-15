@@ -2,9 +2,20 @@ const mongoose = require('mongoose');
 const Membership = require('../models/Membership');
 const Payment = require('../models/Payment');
 const razorpay = require('../config/razorpay');
+const {
+  getPaymentProviderConfig,
+  paymentProviderOf,
+  isPaymentProviderActive,
+  PROVIDERS,
+} = require('../config/payments');
 const { verifyCheckoutSignature } = require('../utils/verifySignature');
-const { confirmPayment, ConfirmationError } = require('../utils/paymentConfirmation');
+const {
+  confirmPayment,
+  confirmDemoPayment,
+  ConfirmationError,
+} = require('../utils/paymentConfirmation');
 const { startCheckout, CheckoutError } = require('../utils/startCheckout');
+const { isDemoOrderId } = require('../utils/demoPaymentIds');
 const {
   PENDING_PURCHASE_TTL_MS,
   pendingExpiresAt,
@@ -44,6 +55,17 @@ const serializePurchasePlan = (payment) => {
   return serializePlan(payment && payment.planId);
 };
 
+const isSimulatedPayment = (payment) =>
+  Boolean(payment) && (paymentProviderOf(payment) === PROVIDERS.DEMO || payment.simulated === true);
+
+// Provider-specific member reference. Demo payment ids are synthetic (`demo_pay_...`) and
+// never Razorpay ids; gateway order ids stay internal for both providers.
+const paymentReference = (payment) => {
+  if (!payment) return null;
+  if (isSimulatedPayment(payment)) return payment.demoPaymentId || null;
+  return payment.razorpayPaymentId || null;
+};
+
 const serializePayment = (payment) => ({
   id: payment._id.toString(),
   amount: payment.amount,
@@ -52,8 +74,9 @@ const serializePayment = (payment) => ({
   createdAt: payment.createdAt,
   plan: serializePurchasePlan(payment),
   membershipId: payment.membershipId ? payment.membershipId.toString() : null,
-  // The Razorpay payment id is the member-facing reference; order ids stay internal.
-  reference: payment.razorpayPaymentId || null,
+  reference: paymentReference(payment),
+  provider: paymentProviderOf(payment),
+  simulated: isSimulatedPayment(payment),
 });
 
 const serializePendingMembership = (membership) => ({
@@ -65,9 +88,32 @@ const serializePendingMembership = (membership) => ({
   expiresAt: membership.status === 'Pending' ? pendingExpiresAt(membership.createdAt) : null,
 });
 
+const serializePendingOrder = ({ payment, membership, planDetails }) => {
+  const provider = paymentProviderOf(payment);
+  const simulated = isSimulatedPayment(payment);
+  const order = {
+    id: provider === PROVIDERS.DEMO ? payment.demoOrderId : payment.razorpayOrderId,
+    amount: payment.amount,
+    currency: payment.currency,
+    planName: planDetails ? planDetails.name : 'Membership',
+    membershipId: membership._id.toString(),
+    provider,
+    simulated,
+  };
+  // Only a configured Razorpay Test Mode provider sends a public key id to the client.
+  if (provider === PROVIDERS.RAZORPAY && isPaymentProviderActive(payment)) {
+    order.keyId = razorpay.getKeyId();
+  }
+  return order;
+};
+
 const serializePendingCheckout = ({ membership, payment, plan }) => {
   // The snapshot keeps a resumable checkout accurate even if its Plan was edited or deleted.
   const planDetails = serializePurchasePlan(payment) || serializePlan(plan);
+  const provider = paymentProviderOf(payment);
+  const simulated = isSimulatedPayment(payment);
+  const resumableStatus = Boolean(payment) && ['Created', 'Pending'].includes(payment.status);
+  const providerActive = Boolean(payment) && isPaymentProviderActive(payment);
   return {
     membershipId: membership._id.toString(),
     status: membership.status,
@@ -75,17 +121,14 @@ const serializePendingCheckout = ({ membership, payment, plan }) => {
     expiresAt: pendingExpiresAt(membership.createdAt),
     plan: planDetails,
     paymentStatus: payment ? payment.status : null,
-    canResume: Boolean(payment) && ['Created', 'Pending'].includes(payment.status),
+    provider,
+    simulated,
+    // A row for a provider that is no longer selected/enabled stays visible for audit and
+    // cancellation, but it cannot be resumed.
+    canResume: resumableStatus && providerActive,
     order:
-      payment && ['Created', 'Pending'].includes(payment.status)
-        ? {
-            id: payment.razorpayOrderId,
-            amount: payment.amount,
-            currency: payment.currency,
-            keyId: razorpay.getKeyId(),
-            planName: planDetails ? planDetails.name : 'Membership',
-            membershipId: membership._id.toString(),
-          }
+      resumableStatus && providerActive && payment
+        ? serializePendingOrder({ payment, membership, planDetails })
         : null,
   };
 };
@@ -270,10 +313,20 @@ const cancelPendingCheckout = async (req, res, next) => {
   }
 };
 
-// POST /api/payments/verify — the server, not the browser, decides whether a payment
-// happened. The checkout callback is only a hint that drives this request.
+// POST /api/payments/verify — Razorpay-only. The server, not the browser, decides whether
+// a payment happened. The checkout callback is only a hint that drives this request.
 const verifyPayment = async (req, res, next) => {
   try {
+    // Razorpay verification is available only when the server explicitly selects and
+    // configures Razorpay Test Mode. Demo Mode never accepts Razorpay fields/signatures.
+    const providerConfig = getPaymentProviderConfig();
+    if (providerConfig.provider !== PROVIDERS.RAZORPAY || !providerConfig.enabled) {
+      return res.status(503).json({
+        success: false,
+        message: 'Razorpay payments are not enabled on this server',
+      });
+    }
+
     const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body || {};
     if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
       return res.status(400).json({
@@ -320,6 +373,8 @@ const verifyPayment = async (req, res, next) => {
 
     return res.status(200).json({
       success: true,
+      provider: PROVIDERS.RAZORPAY,
+      simulated: false,
       message: activated
         ? 'Payment verified. Your membership is now active.'
         : 'This payment was already verified. Your membership is unchanged.',
@@ -328,6 +383,8 @@ const verifyPayment = async (req, res, next) => {
         id: payment._id.toString(),
         status: payment.status,
         razorpayPaymentId: payment.razorpayPaymentId,
+        provider: PROVIDERS.RAZORPAY,
+        simulated: false,
         amount: payment.amount,
         currency: payment.currency,
       },
@@ -344,6 +401,149 @@ const verifyPayment = async (req, res, next) => {
     if (error instanceof ConfirmationError) {
       return res.status(error.status).json({ success: false, message: error.message });
     }
+    return next(error);
+  }
+};
+
+// POST /api/payments/demo/confirm — Demo Mode only. The body only names a server-created
+// synthetic order id; any client-supplied success/status/payment fields are ignored.
+const confirmDemoCheckout = async (req, res, next) => {
+  try {
+    const providerConfig = getPaymentProviderConfig();
+    if (providerConfig.provider !== PROVIDERS.DEMO || !providerConfig.enabled) {
+      return res.status(503).json({
+        success: false,
+        message: 'Demo Mode payments are not enabled on this server',
+      });
+    }
+
+    const { orderId } = req.body || {};
+    const { payment, membership, activated } = await confirmDemoPayment({
+      userId: req.user._id,
+      demoOrderId: orderId,
+    });
+
+    return res.status(200).json({
+      success: true,
+      provider: PROVIDERS.DEMO,
+      simulated: true,
+      activated,
+      message: activated
+        ? 'Simulated Demo payment confirmed. Your membership is now active. No real money was charged.'
+        : 'This simulated Demo payment was already confirmed. Your membership is unchanged.',
+      payment: {
+        id: payment._id.toString(),
+        status: payment.status,
+        provider: PROVIDERS.DEMO,
+        simulated: true,
+        demoPaymentId: payment.demoPaymentId,
+        reference: payment.demoPaymentId,
+        amount: payment.amount,
+        currency: payment.currency,
+      },
+      membership: membership
+        ? {
+            id: membership._id.toString(),
+            status: membership.status,
+            startDate: membership.startDate,
+            endDate: membership.endDate,
+          }
+        : null,
+    });
+  } catch (error) {
+    if (error instanceof ConfirmationError) {
+      return res.status(error.status).json({
+        success: false,
+        provider: PROVIDERS.DEMO,
+        simulated: true,
+        message: error.message,
+      });
+    }
+    return next(error);
+  }
+};
+
+// POST /api/payments/demo/fail — Demo Mode only simulation of a failed payment attempt.
+// Only an unpaid server-created DEMO order can fail; a captured order stays Captured.
+const failDemoCheckout = async (req, res, next) => {
+  try {
+    const providerConfig = getPaymentProviderConfig();
+    if (providerConfig.provider !== PROVIDERS.DEMO || !providerConfig.enabled) {
+      return res.status(503).json({
+        success: false,
+        message: 'Demo Mode payments are not enabled on this server',
+      });
+    }
+
+    const { orderId } = req.body || {};
+    if (!isDemoOrderId(orderId)) {
+      return res.status(400).json({ success: false, message: 'A valid Demo order id is required' });
+    }
+
+    const payment = await Payment.findOne({
+      demoOrderId: orderId,
+      provider: PROVIDERS.DEMO,
+      simulated: true,
+    });
+    if (!payment || payment.userId.toString() !== req.user._id.toString()) {
+      return res.status(404).json({ success: false, message: 'No Demo payment order was found for this order id' });
+    }
+
+    if (payment.status === 'Captured' || payment.status === 'Refunded') {
+      return res.status(409).json({
+        success: false,
+        code: 'PAYMENT_ALREADY_CAPTURED',
+        message: 'This simulated payment was already completed and cannot be marked failed',
+      });
+    }
+
+    let failed = payment;
+    if (payment.status !== 'Failed') {
+      const updated = await Payment.findOneAndUpdate(
+        {
+          _id: payment._id,
+          provider: PROVIDERS.DEMO,
+          simulated: true,
+          status: { $in: ['Created', 'Pending'] },
+        },
+        { $set: { status: 'Failed' } },
+        { new: true }
+      );
+      if (!updated) {
+        const current = await Payment.findById(payment._id);
+        if (current && current.status === 'Failed') {
+          failed = current;
+        } else {
+          return res.status(409).json({
+            success: false,
+            code: 'PAYMENT_STATE_CHANGED',
+            message: 'This simulated payment is no longer payable',
+          });
+        }
+      } else {
+        failed = updated;
+      }
+    }
+
+    // A failed checkout releases the single pending slot; membership keeps null dates.
+    await closePendingMembership(failed.membershipId);
+
+    return res.status(200).json({
+      success: true,
+      provider: PROVIDERS.DEMO,
+      simulated: true,
+      failed: true,
+      message: 'Simulated Demo payment failed. No real money was charged and no membership was activated.',
+      payment: {
+        id: failed._id.toString(),
+        status: failed.status,
+        provider: PROVIDERS.DEMO,
+        simulated: true,
+        amount: failed.amount,
+        currency: failed.currency,
+      },
+    });
+  } catch (error) {
     return next(error);
   }
 };
@@ -373,4 +573,6 @@ module.exports = {
   getMyPayments,
   getPendingCheckout,
   cancelPendingCheckout,
+  confirmDemoCheckout,
+  failDemoCheckout,
 };

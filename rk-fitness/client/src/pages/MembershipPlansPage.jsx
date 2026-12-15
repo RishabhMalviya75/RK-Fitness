@@ -4,15 +4,26 @@ import Navbar from '../components/common/Navbar.jsx';
 import Footer from '../components/common/Footer.jsx';
 import PlanCard from '../components/common/PlanCard.jsx';
 import Button from '../components/common/Button.jsx';
+import StatusBadge from '../components/common/StatusBadge.jsx';
 import { useAuth } from '../context/AuthContext.jsx';
 import { getPlans } from '../services/planService.js';
 import {
   createOrder,
   verifyPayment,
+  confirmDemoPayment,
+  failDemoPayment,
   getPendingCheckout,
   cancelPendingCheckout,
 } from '../services/paymentService.js';
 import { openCheckout } from '../utils/razorpayCheckout.js';
+import { formatPaymentAmount } from '../utils/formatters.js';
+
+// Provider selection is server-side. Legacy/mocked orders without markers are Razorpay.
+const isDemoOrder = (order) => order?.provider === 'DEMO' || order?.simulated === true;
+const isDemoCheckout = (checkout) =>
+  checkout?.provider === 'DEMO' ||
+  checkout?.simulated === true ||
+  isDemoOrder(checkout?.order);
 
 const TRUST_HIGHLIGHTS = [
   {
@@ -47,7 +58,11 @@ function MembershipPlansPage() {
   // Kept so a failed confirmation can be retried with the SAME payment, never a new one.
   const [unverifiedPayment, setUnverifiedPayment] = useState(null);
   const [verifiedMembership, setVerifiedMembership] = useState(null);
+  // Demo Mode runs completely in-page: no Razorpay script, window or ids are touched.
+  const [demoCheckout, setDemoCheckout] = useState(null);
+  const [demoAction, setDemoAction] = useState(null);
   const verifyingRef = useRef(false);
+  const demoBusyRef = useRef(false);
 
   const confirmPaymentDetails = useCallback(async ({ planName, order, payment }) => {
     if (verifyingRef.current) return;
@@ -150,9 +165,96 @@ function MembershipPlansPage() {
     refreshPendingCheckout();
   }, [refreshPendingCheckout]);
 
+  // Demo Mode confirmation: the server owns the transition. The request names only the
+  // synthetic order id; activation is claimed only when the server returns an Active
+  // membership with explicit Demo/simulated markers.
+  const handleDemoConfirm = async () => {
+    if (!demoCheckout || verifyingRef.current || demoBusyRef.current) return;
+    verifyingRef.current = true;
+    setDemoAction('confirm');
+    setNotice('Confirming your simulated Demo payment with our server...');
+    setActionError('');
+    try {
+      const confirmed = await confirmDemoPayment(demoCheckout.order.id);
+      if (
+        confirmed?.membership?.status === 'Active' &&
+        confirmed?.provider === 'DEMO' &&
+        confirmed?.simulated === true
+      ) {
+        setNotice(
+          confirmed.activated === true
+            ? `Simulated Demo payment confirmed. Your ${demoCheckout.planName} membership is now active. No real money was charged.`
+            : `This simulated Demo payment was already confirmed. Your ${demoCheckout.planName} membership is active. No real money was charged.`
+        );
+        setVerifiedMembership({ ...confirmed.membership, simulated: true });
+        setDemoCheckout(null);
+        setPendingCheckout(null);
+      } else if (confirmed?.membership?.status === 'Active') {
+        // Missing Demo markers: never present the outcome as a simulated success.
+        setNotice('');
+        setActionError(
+          'The server response could not be verified as a simulated Demo payment. Refresh your membership status before trying again.'
+        );
+        await refreshPendingCheckout();
+      } else {
+        setNotice('');
+        setActionError(
+          'The simulated payment was recorded but your membership is not active yet. Do not pay again — refresh the status or contact support.'
+        );
+        await refreshPendingCheckout();
+      }
+    } catch (error) {
+      setNotice('');
+      const closed =
+        error.status === 404 || error.status === 409 || error.status === 410;
+      setActionError(
+        `${error.message}${
+          closed
+            ? ''
+            : ' The simulated checkout is still pending; try the simulated confirmation again.'
+        } No real money was charged.`
+      );
+      if (closed) setDemoCheckout(null);
+      await refreshPendingCheckout();
+    } finally {
+      verifyingRef.current = false;
+      setDemoAction(null);
+    }
+  };
+
+  // Demo Mode failure simulation: server marks the simulated payment Failed and frees
+  // the pending slot. No membership is activated.
+  const handleDemoFail = async () => {
+    if (!demoCheckout || verifyingRef.current || demoBusyRef.current) return;
+    demoBusyRef.current = true;
+    setDemoAction('fail');
+    setNotice('');
+    setActionError('');
+    try {
+      await failDemoPayment(demoCheckout.order.id);
+      setDemoCheckout(null);
+      setPendingCheckout(null);
+      setVerifiedMembership(null);
+      setActionError(
+        'Simulated Demo payment failed. No membership was activated and no real money was charged. You can choose a plan to start a new simulated checkout.'
+      );
+      await refreshPendingCheckout();
+    } catch (error) {
+      setActionError(`${error.message} No real money was charged.`);
+      if (error.status === 404 || error.status === 409 || error.status === 410) {
+        setDemoCheckout(null);
+      }
+      await refreshPendingCheckout();
+    } finally {
+      demoBusyRef.current = false;
+      setDemoAction(null);
+    }
+  };
+
   const handleSelect = async (plan) => {
     setNotice('');
     setActionError('');
+    setVerifiedMembership(null);
 
     if (!isAuthenticated) {
       navigate('/login', { state: { selectedPlanId: plan.id } });
@@ -161,7 +263,7 @@ function MembershipPlansPage() {
 
     // Guard against a second submission from a double click or the modal being reopened.
     if (submittingId) return;
-    if (pendingCheckout || unverifiedPayment) {
+    if (pendingCheckout || unverifiedPayment || demoCheckout) {
       setActionError('You already have a pending purchase. Complete it or cancel it below.');
       return;
     }
@@ -175,9 +277,17 @@ function MembershipPlansPage() {
         membershipId: order.membershipId,
         status: 'Pending',
         plan: { name: plan.name },
+        provider: order.provider,
+        simulated: order.simulated,
         canResume: true,
         order,
       });
+
+      if (isDemoOrder(order)) {
+        // Demo Mode never opens Razorpay Checkout; the server-selected provider decides.
+        setDemoCheckout({ planName: plan.name, order });
+        return;
+      }
 
       const result = await openCheckout({
         order,
@@ -206,6 +316,13 @@ function MembershipPlansPage() {
 
     setNotice('');
     setActionError('');
+    if (isDemoCheckout(pendingCheckout)) {
+      setDemoCheckout({
+        planName: pendingCheckout.plan?.name || pendingCheckout.order.planName || 'membership',
+        order: pendingCheckout.order,
+      });
+      return;
+    }
     setSubmittingId('resume');
     try {
       const result = await openCheckout({
@@ -228,16 +345,24 @@ function MembershipPlansPage() {
 
   const cancelPending = async () => {
     if (!pendingCheckout?.membershipId || cancelling || submittingId) return;
+    const wasDemo = isDemoCheckout(pendingCheckout);
     setNotice('');
     setActionError('');
     setCancelling(true);
     try {
       const response = await cancelPendingCheckout(pendingCheckout.membershipId);
       setPendingCheckout(null);
+      setDemoCheckout(null);
       if (unverifiedPayment) {
         // The checkout is closed, but a payment attempt may still be confirmed later.
         setActionError(
           'Pending checkout cancelled. If you already completed a payment, retry its confirmation below — do not pay again.'
+        );
+      } else if (wasDemo) {
+        setNotice(
+          response.alreadyClosed
+            ? 'This simulated Demo checkout was already closed.'
+            : 'Simulated Demo checkout cancelled. No membership was activated and no real money was charged.'
         );
       } else {
         setNotice(
@@ -249,9 +374,14 @@ function MembershipPlansPage() {
     } catch (error) {
       if (error.code === 'PENDING_PURCHASE_EXPIRED' || error.status === 410) {
         setPendingCheckout(null);
+        setDemoCheckout(null);
         if (unverifiedPayment) {
           setActionError(
             'This checkout expired. If you completed a payment, retry its confirmation below — do not pay again.'
+          );
+        } else if (wasDemo) {
+          setNotice(
+            'This simulated Demo checkout expired. No membership was activated and no real money was charged.'
           );
         } else {
           setNotice(
@@ -260,9 +390,12 @@ function MembershipPlansPage() {
         }
       } else if (error.code === 'PAYMENT_ALREADY_CAPTURED') {
         setActionError(
-          'This purchase has already been paid and cannot be cancelled. Check your dashboard for its status.'
+          wasDemo
+            ? 'This simulated Demo payment was already completed and cannot be cancelled. Check your membership status.'
+            : 'This purchase has already been paid and cannot be cancelled. Check your dashboard for its status.'
         );
-        await refreshPendingCheckout();
+        const pending = await refreshPendingCheckout();
+        if (!pending) setDemoCheckout(null);
       } else {
         setActionError(error.message);
       }
@@ -270,6 +403,8 @@ function MembershipPlansPage() {
       setCancelling(false);
     }
   };
+
+  const pendingIsDemo = isDemoCheckout(pendingCheckout);
 
   return (
     <div className="min-h-screen bg-surface text-on-surface flex flex-col">
@@ -315,7 +450,14 @@ function MembershipPlansPage() {
 
           {verifiedMembership ? (
             <div className="border border-primary bg-surface-container rounded-lg p-gutter-lg" role="status">
-              <p className="text-label-sm uppercase tracking-widest text-primary">Membership Active</p>
+              <p className="text-label-sm uppercase tracking-widest text-primary">
+                {verifiedMembership.simulated ? 'Simulated Demo Membership Active' : 'Membership Active'}
+              </p>
+              {verifiedMembership.simulated ? (
+                <p className="text-body-md text-on-surface-variant pt-gutter-xs">
+                  Activated by a simulated Demo payment. No real money was charged.
+                </p>
+              ) : null}
               <div className="pt-gutter-md">
                 <Button to="/dashboard" variant="card">
                   View My Membership
@@ -324,14 +466,29 @@ function MembershipPlansPage() {
             </div>
           ) : null}
 
-          {pendingCheckout && !verifiedMembership ? (
+          {pendingCheckout && !verifiedMembership && !demoCheckout ? (
             <div className="border border-outline bg-surface-container rounded-lg p-gutter-lg" role="status">
-              <p className="text-label-sm uppercase tracking-widest text-primary">Payment Pending</p>
+              <p className="text-label-sm uppercase tracking-widest text-primary">
+                {pendingIsDemo ? 'Simulated Demo Payment Pending' : 'Payment Pending'}
+              </p>
               <p className="text-body-md text-on-surface-variant pt-gutter-xs">
-                You have a pending {pendingCheckout.plan?.name || 'membership'} purchase.{' '}
-                {pendingCheckout.canResume
-                  ? 'It activates only after payment is verified. Only one pending purchase is allowed at a time.'
-                  : 'A payment for this checkout is being confirmed. Do not pay again; refresh the status in a moment.'}
+                {pendingIsDemo ? (
+                  <>
+                    You have a pending simulated Demo checkout for{' '}
+                    {pendingCheckout.plan?.name || 'membership'}. No real money is involved and no
+                    Razorpay checkout is used.{' '}
+                    {pendingCheckout.canResume
+                      ? 'The server activates the membership only after you confirm the simulated Demo payment. Only one pending purchase is allowed at a time.'
+                      : 'This simulated checkout is being confirmed. Refresh the status in a moment.'}
+                  </>
+                ) : (
+                  <>
+                    You have a pending {pendingCheckout.plan?.name || 'membership'} purchase.{' '}
+                    {pendingCheckout.canResume
+                      ? 'It activates only after payment is verified. Only one pending purchase is allowed at a time.'
+                      : 'A payment for this checkout is being confirmed. Do not pay again; refresh the status in a moment.'}
+                  </>
+                )}
               </p>
               {pendingCheckout.canResume && pendingCheckout.expiresAt ? (
                 <p className="text-body-sm text-on-surface-variant pt-gutter-xs">
@@ -340,13 +497,18 @@ function MembershipPlansPage() {
                     hour: 'numeric',
                     minute: '2-digit',
                   })}
-                  . After that the checkout expires and you can start a new purchase.
+                  . After that the {pendingIsDemo ? 'simulated checkout' : 'checkout'} expires and you
+                  can start a new purchase.
                 </p>
               ) : null}
               <div className="flex flex-wrap gap-gutter-md pt-gutter-md">
                 {pendingCheckout.canResume && pendingCheckout.order ? (
                   <Button onClick={resumePendingCheckout} disabled={Boolean(submittingId) || cancelling}>
-                    {submittingId === 'resume' ? 'Opening payment...' : 'Complete payment'}
+                    {pendingIsDemo
+                      ? 'Open Demo checkout'
+                      : submittingId === 'resume'
+                        ? 'Opening payment...'
+                        : 'Complete payment'}
                   </Button>
                 ) : (
                   <Button variant="card" onClick={refreshPendingCheckout}>
@@ -355,11 +517,75 @@ function MembershipPlansPage() {
                 )}
                 {pendingCheckout.canResume ? (
                   <Button variant="card" onClick={cancelPending} disabled={cancelling || Boolean(submittingId)}>
-                    {cancelling ? 'Cancelling...' : 'Cancel pending purchase'}
+                    {cancelling
+                      ? 'Cancelling...'
+                      : pendingIsDemo
+                        ? 'Cancel Demo checkout'
+                        : 'Cancel pending purchase'}
                   </Button>
                 ) : null}
               </div>
             </div>
+          ) : null}
+
+          {demoCheckout ? (
+            <section
+              aria-label="Simulated Demo Checkout"
+              className="border border-primary bg-surface-container rounded-lg p-gutter-lg flex flex-col gap-gutter-md"
+            >
+              <div className="flex flex-wrap items-center gap-gutter-sm">
+                <StatusBadge variant="warning">Demo Mode · Simulated</StatusBadge>
+                <span className="text-label-sm uppercase tracking-wider text-on-surface-variant">
+                  No real money
+                </span>
+              </div>
+              <div>
+                <h2 className="font-headline text-headline-md text-on-surface uppercase">
+                  Simulated Demo Checkout
+                </h2>
+                <p className="text-body-md text-on-surface-variant pt-gutter-xs">
+                  {demoCheckout.planName} ·{' '}
+                  {formatPaymentAmount(
+                    demoCheckout.order.amount,
+                    demoCheckout.order.currency || 'INR'
+                  )}
+                </p>
+              </div>
+              <p className="text-body-md text-on-surface-variant">
+                This is a Demo Mode simulation. No Razorpay window opens and no real payment is
+                processed. Confirming here sends only the server-created synthetic order ID to our
+                server, which records a synthetic Demo payment ID and activates your membership.
+                Simulating a failure records a failed simulated attempt and activates nothing.
+              </p>
+              <p className="text-body-sm text-on-surface-variant">
+                Synthetic order ID:{' '}
+                <span className="font-mono break-all text-on-surface">{demoCheckout.order.id}</span>
+              </p>
+              <div className="flex flex-wrap gap-gutter-md">
+                <Button
+                  onClick={handleDemoConfirm}
+                  disabled={Boolean(demoAction) || cancelling}
+                >
+                  {demoAction === 'confirm'
+                    ? 'Confirming simulated payment...'
+                    : 'Confirm simulated payment'}
+                </Button>
+                <Button
+                  variant="card"
+                  onClick={handleDemoFail}
+                  disabled={Boolean(demoAction) || cancelling}
+                >
+                  {demoAction === 'fail' ? 'Simulating failure...' : 'Simulate failed payment'}
+                </Button>
+                <Button
+                  variant="card"
+                  onClick={cancelPending}
+                  disabled={Boolean(demoAction) || cancelling}
+                >
+                  {cancelling ? 'Cancelling...' : 'Cancel Demo checkout'}
+                </Button>
+              </div>
+            </section>
           ) : null}
 
           {loading ? (
@@ -396,12 +622,18 @@ function MembershipPlansPage() {
                       ? 'Opening payment...'
                       : submittingId
                         ? 'Please wait...'
-                        : pendingCheckout || unverifiedPayment
-                          ? 'Payment pending'
-                          : 'Choose Plan'
+                        : demoCheckout || pendingCheckout
+                          ? pendingIsDemo || demoCheckout
+                            ? 'Demo payment pending'
+                            : 'Payment pending'
+                          : unverifiedPayment
+                            ? 'Payment pending'
+                            : 'Choose Plan'
                   }
                   onSelect={
-                    submittingId || pendingCheckout || unverifiedPayment ? undefined : handleSelect
+                    submittingId || pendingCheckout || unverifiedPayment || demoCheckout
+                      ? undefined
+                      : handleSelect
                   }
                 />
               ))}

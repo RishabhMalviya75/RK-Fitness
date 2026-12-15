@@ -118,6 +118,7 @@ const startCheckoutFor = async (label) => {
 
 test.before(async () => {
   await connectTestDb();
+  process.env.PAYMENT_PROVIDER = 'razorpay';
   process.env.RAZORPAY_KEY_ID = 'rzp_test_pendingsuite';
   process.env.RAZORPAY_KEY_SECRET = KEY_SECRET;
   razorpay.setClient(stubClient());
@@ -146,7 +147,9 @@ test.after(async () => {
 
 test.beforeEach(() => {
   gatewayBehaviour = null;
+  process.env.PAYMENT_PROVIDER = 'razorpay';
   process.env.RAZORPAY_KEY_ID = 'rzp_test_pendingsuite';
+  process.env.RAZORPAY_KEY_SECRET = KEY_SECRET;
   razorpay.setClient(stubClient());
 });
 

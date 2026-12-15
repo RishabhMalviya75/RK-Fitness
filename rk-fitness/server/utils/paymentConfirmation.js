@@ -7,7 +7,15 @@ const Payment = require('../models/Payment');
 const Plan = require('../models/Plan');
 const User = require('../models/User');
 const { computeMembershipWindow } = require('./membershipDates');
-const { isClosedPendingMembership } = require('./pendingPurchase');
+const {
+  isClosedPendingMembership,
+  expireStalePendingMemberships,
+} = require('./pendingPurchase');
+const {
+  newDemoPaymentId,
+  isDemoOrderId,
+  isDemoPaymentId,
+} = require('./demoPaymentIds');
 
 class ConfirmationError extends Error {
   constructor(status, message) {
@@ -233,6 +241,12 @@ const confirmPayment = async ({
   // Step 1: Verify payment with Razorpay OUTSIDE the transaction.
   const payment = await findOwnedPayment({ userId, razorpayOrderId, expectedUserId });
 
+  // Razorpay confirmation must never touch a Demo row, and Demo must never depend on
+  // Razorpay ids/signatures. Legacy rows without a provider field are Razorpay rows.
+  if ((payment.provider && payment.provider !== 'RAZORPAY') || payment.simulated === true) {
+    throw new ConfirmationError(409, 'This is not a Razorpay payment');
+  }
+
   if (
     payment.razorpayPaymentId &&
     payment.razorpayPaymentId !== razorpayPaymentId &&
@@ -312,6 +326,141 @@ const confirmPayment = async ({
   return result;
 };
 
+// Confirms one server-created DEMO order and activates its membership at most once. The
+// request only names the synthetic order id: state, amount, payment id and success are all
+// produced by the server. Nothing here is a Razorpay transaction.
+const confirmDemoPayment = async ({ userId, demoOrderId }) => {
+  if (!isDemoOrderId(demoOrderId)) {
+    throw new ConfirmationError(400, 'A valid Demo order id is required');
+  }
+
+  const payment = await Payment.findOne({
+    demoOrderId,
+    provider: 'DEMO',
+    simulated: true,
+  });
+  if (!payment || !userId || payment.userId.toString() !== userId.toString()) {
+    // Same response as "not found": never reveal that another user's order exists.
+    throw new ConfirmationError(404, 'No Demo payment order was found for this order id');
+  }
+
+  assertSnapshotAmount(payment);
+  const durationInMonths = await resolveDurationInMonths(payment);
+
+  const membership = await Membership.findById(payment.membershipId);
+  if (!membership) {
+    throw new ConfirmationError(409, 'The membership for this payment no longer exists');
+  }
+  if (membership.userId.toString() !== payment.userId.toString()) {
+    throw new ConfirmationError(409, 'The payment and membership belong to different users');
+  }
+
+  // Replay of an already confirmed Demo payment: re-check only through the shared
+  // activation path, which never extends an already Active membership.
+  if (payment.status === 'Captured') {
+    if (!isDemoPaymentId(payment.demoPaymentId)) {
+      throw new ConfirmationError(409, 'The Demo payment record is incomplete');
+    }
+    const { membership: currentMembership, activated } = await runTransactionCallback(
+      async (session) => activateMembership({ payment, durationInMonths, session })
+    );
+    return { payment, membership: currentMembership, activated };
+  }
+
+  if (payment.status === 'Failed') {
+    throw new ConfirmationError(409, 'This simulated Demo payment failed and cannot be confirmed');
+  }
+  if (payment.status !== 'Created' && payment.status !== 'Pending') {
+    throw new ConfirmationError(409, 'This Demo payment is no longer payable');
+  }
+
+  // Expired checkouts cannot be completed in Demo Mode (there is no external capture to
+  // override expiry). The expiry update is repeated before the transaction, and the
+  // transaction re-checks the membership so a late race still fails closed.
+  await expireStalePendingMemberships({ userId: payment.userId });
+
+  const demoPaymentId = newDemoPaymentId();
+  const result = await runTransactionCallback(async (session) => {
+    // Re-read the payment inside the transaction: a concurrent confirmation may have won
+    // before a retry, in which case this request answers idempotently instead of erroring.
+    const currentPayment = await Payment.findById(payment._id).session(session);
+    if (!currentPayment) {
+      throw new ConfirmationError(404, 'No Demo payment order was found for this order id');
+    }
+    if (currentPayment.status === 'Captured' && isDemoPaymentId(currentPayment.demoPaymentId)) {
+      const { membership: settledMembership, activated } = await activateMembership({
+        payment: currentPayment,
+        durationInMonths,
+        session,
+      });
+      return { payment: currentPayment, membership: settledMembership, activated };
+    }
+    if (currentPayment.status === 'Failed') {
+      throw new ConfirmationError(409, 'This simulated Demo payment failed and cannot be confirmed');
+    }
+    if (currentPayment.status !== 'Created' && currentPayment.status !== 'Pending') {
+      throw new ConfirmationError(409, 'This Demo payment is no longer payable');
+    }
+
+    const currentMembership = await Membership.findById(payment.membershipId).session(session);
+    if (!currentMembership) {
+      throw new ConfirmationError(409, 'The membership for this payment no longer exists');
+    }
+    if (currentMembership.userId.toString() !== payment.userId.toString()) {
+      throw new ConfirmationError(409, 'The payment and membership belong to different users');
+    }
+    if (
+      currentMembership.status !== 'Pending' ||
+      currentMembership.startDate ||
+      currentMembership.endDate
+    ) {
+      if (isClosedPendingMembership(currentMembership)) {
+        throw new ConfirmationError(
+          410,
+          'This pending checkout expired and can no longer be completed'
+        );
+      }
+      throw new ConfirmationError(409, 'This Demo checkout is no longer pending');
+    }
+
+    const claimed = await Payment.findOneAndUpdate(
+      {
+        _id: payment._id,
+        provider: 'DEMO',
+        simulated: true,
+        status: { $in: ['Created', 'Pending'] },
+        $or: [{ demoPaymentId: { $exists: false } }, { demoPaymentId: null }],
+      },
+      { $set: { status: 'Captured', demoPaymentId, confirmedVia: 'demo' } },
+      { session, new: true }
+    );
+
+    if (!claimed) {
+      // Another concurrent confirmation won the claim. Return the settled state; the
+      // shared activation path still guarantees at most one activation.
+      const settled = await Payment.findById(payment._id).session(session);
+      if (settled && settled.status === 'Captured' && isDemoPaymentId(settled.demoPaymentId)) {
+        const { membership: settledMembership, activated } = await activateMembership({
+          payment: settled,
+          durationInMonths,
+          session,
+        });
+        return { payment: settled, membership: settledMembership, activated };
+      }
+      throw new ConfirmationError(409, 'This Demo payment is no longer payable');
+    }
+
+    const { membership: activatedMembership, activated } = await activateMembership({
+      payment: claimed,
+      durationInMonths,
+      session,
+    });
+    return { payment: claimed, membership: activatedMembership, activated };
+  });
+
+  return result;
+};
+
 /** Helper: idempotent session-abort that catches errors gracefully. */
 async function endSessionSafely(session) {
   try {
@@ -321,4 +470,11 @@ async function endSessionSafely(session) {
   }
 }
 
-module.exports = { confirmPayment, ConfirmationError, sameMinorAmount, assertCaptured, assertConsistent };
+module.exports = {
+  confirmPayment,
+  confirmDemoPayment,
+  ConfirmationError,
+  sameMinorAmount,
+  assertCaptured,
+  assertConsistent,
+};

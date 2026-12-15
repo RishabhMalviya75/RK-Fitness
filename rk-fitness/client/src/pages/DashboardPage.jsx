@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import Navbar from '../components/common/Navbar.jsx';
+import AlertBanner from '../components/common/AlertBanner.jsx';
 import Footer from '../components/common/Footer.jsx';
 import Button from '../components/common/Button.jsx';
 import StatusBadge from '../components/common/StatusBadge.jsx';
@@ -207,7 +209,10 @@ function MembershipSummary() {
 
 function DashboardPage() {
   const { user, refreshUser } = useAuth();
+  const location = useLocation();
   const [profile, setProfile] = useState(user);
+  const [routeNoticeDismissed, setRouteNoticeDismissed] = useState(false);
+  const routeNotice = typeof location.state?.notice === 'string' ? location.state.notice : '';
 
   useEffect(() => {
     setProfile(user);
@@ -232,6 +237,13 @@ function DashboardPage() {
       <Navbar />
       <main className="flex-1 py-section">
         <div className="max-w-5xl mx-auto px-gutter-md md:px-page-margin flex flex-col gap-gutter-xl">
+          {routeNotice && !routeNoticeDismissed ? (
+            <AlertBanner
+              variant="info"
+              message={routeNotice}
+              onClose={() => setRouteNoticeDismissed(true)}
+            />
+          ) : null}
           <div className="flex flex-col gap-gutter-sm">
             <span className="text-label-sm uppercase tracking-widest text-primary">
               Member Portal

@@ -6,6 +6,8 @@ const {
   getMyPayments,
   getPendingCheckout,
   cancelPendingCheckout,
+  confirmDemoCheckout,
+  failDemoCheckout,
 } = require('../controllers/paymentController');
 
 const router = express.Router();
@@ -18,5 +20,7 @@ router.get('/pending', getPendingCheckout);
 router.post('/create-order', createOrder);
 router.post('/cancel', cancelPendingCheckout);
 router.post('/verify', verifyPayment);
+router.post('/demo/confirm', confirmDemoCheckout);
+router.post('/demo/fail', failDemoCheckout);
 
 module.exports = router;

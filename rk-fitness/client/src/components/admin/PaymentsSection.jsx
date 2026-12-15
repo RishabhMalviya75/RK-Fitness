@@ -28,6 +28,9 @@ const PAYMENT_BADGE = {
   Refunded: 'neutral',
 };
 
+const isSimulatedPayment = (payment) =>
+  payment?.simulated === true || payment?.provider === 'DEMO';
+
 function PaymentsSection() {
   const [payments, setPayments] = useState([]);
   const [pagination, setPagination] = useState({ page: 1, limit: 20, total: 0, totalPages: 0 });
@@ -52,13 +55,15 @@ function PaymentsSection() {
   const dateRangeInvalid = Boolean(fromDate && toDate && fromDate > toDate);
 
   const loadPayments = useCallback(async () => {
+    // Invalidate any in-flight request before branching so a stale response cannot
+    // overwrite the validation message or show outdated rows.
+    const reqId = ++requestIdRef.current;
     if (dateRangeInvalid) {
       setLoading(false);
       setError('Start date cannot be later than end date.');
       return;
     }
 
-    const reqId = ++requestIdRef.current;
     setLoading(true);
     setError('');
     try {
@@ -170,6 +175,9 @@ function PaymentsSection() {
                     Reference
                   </th>
                   <th scope="col" className="px-gutter-lg py-gutter-md text-label-sm uppercase tracking-wider text-on-surface-variant">
+                    Provider
+                  </th>
+                  <th scope="col" className="px-gutter-lg py-gutter-md text-label-sm uppercase tracking-wider text-on-surface-variant">
                     Date
                   </th>
                   <th scope="col" className="px-gutter-lg py-gutter-md text-label-sm uppercase tracking-wider text-on-surface-variant">
@@ -199,8 +207,20 @@ function PaymentsSection() {
                     <td className="px-gutter-lg py-gutter-md font-mono text-mono-md text-on-surface tabular-nums">
                       {formatPaymentAmount(payment.amount, payment.currency)}
                     </td>
-                    <td className="px-gutter-lg py-gutter-md font-mono text-mono-md text-on-surface-variant tabular-nums">
+                    <td
+                      className="px-gutter-lg py-gutter-md font-mono text-mono-md text-on-surface-variant tabular-nums break-all"
+                      title={
+                        isSimulatedPayment(payment)
+                          ? 'Synthetic Demo Mode reference — no real money was collected.'
+                          : 'Razorpay Test Mode reference'
+                      }
+                    >
                       {payment.reference || '—'}
+                    </td>
+                    <td className="px-gutter-lg py-gutter-md">
+                      <StatusBadge variant={isSimulatedPayment(payment) ? 'warning' : 'neutral'}>
+                        {isSimulatedPayment(payment) ? 'Demo (Simulated)' : 'Razorpay'}
+                      </StatusBadge>
                     </td>
                     <td className="px-gutter-lg py-gutter-md font-mono text-mono-md text-on-surface-variant tabular-nums">
                       {formatDate(payment.createdAt)}

@@ -263,7 +263,9 @@ test('sensitive fields are not exposed', async () => {
     'id',
     'membershipId',
     'plan',
+    'provider',
     'reference',
+    'simulated',
     'status',
   ]);
   const raw = JSON.stringify(body);

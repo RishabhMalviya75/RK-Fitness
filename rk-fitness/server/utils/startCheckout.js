@@ -1,11 +1,15 @@
 // Shared checkout start used by both the current payment API and the legacy purchase route.
-// It is the only path that creates a Pending membership plus its Razorpay order and Payment
+// It is the only path that creates a Pending membership plus its provider order and Payment
 // row, so the legacy endpoint can never leave a Pending membership with no payment flow.
+// The provider is selected only on the server (config/payments.js); request bodies never
+// choose it. DEMO creates purely synthetic records and never contacts Razorpay.
 const mongoose = require('mongoose');
 const Membership = require('../models/Membership');
 const Payment = require('../models/Payment');
 const Plan = require('../models/Plan');
 const razorpay = require('../config/razorpay');
+const { getPaymentProviderConfig, PROVIDERS } = require('../config/payments');
+const { newDemoOrderId } = require('./demoPaymentIds');
 const {
   expireStalePendingMemberships,
   closePendingMembership,
@@ -25,14 +29,36 @@ class CheckoutError extends Error {
 // Razorpay orders carry a merchant-chosen receipt (max 40 chars).
 const buildReceipt = (membershipId) => `mbr_${membershipId.toString().slice(-16)}`;
 
-const serializeCheckoutOrder = ({ order, membership, plan }) => ({
+const serializeRazorpayOrder = ({ order, membership, plan }) => ({
   id: order.id,
   amount: order.amount,
   currency: order.currency,
   keyId: razorpay.getKeyId(),
   planName: plan.name,
   membershipId: membership._id.toString(),
+  provider: PROVIDERS.RAZORPAY,
+  simulated: false,
 });
+
+const serializeDemoOrder = ({ orderId, amount, membership, plan }) => ({
+  id: orderId,
+  amount,
+  currency: 'INR',
+  planName: plan.name,
+  membershipId: membership._id.toString(),
+  provider: PROVIDERS.DEMO,
+  simulated: true,
+});
+
+const disabledMessage = (config) => {
+  if (!config.provider) {
+    return 'Payments are disabled: the server payment provider configuration is invalid';
+  }
+  if (config.provider === PROVIDERS.DEMO) {
+    return 'Payments are disabled: Demo Mode is not enabled on this server';
+  }
+  return 'Payments are disabled: Razorpay is not configured in Test Mode';
+};
 
 const startCheckout = async ({ userId, planId }) => {
   if (!planId || !mongoose.Types.ObjectId.isValid(planId)) {
@@ -73,9 +99,10 @@ const startCheckout = async ({ userId, planId }) => {
   }
   if (amount <= 0) throw new CheckoutError(400, 'Plan price must be greater than zero');
 
-  // Refuse before any network call: live keys must never reach a payment gateway here.
-  if (!razorpay.isTestMode()) {
-    throw new CheckoutError(503, 'Payments are disabled: Razorpay is not configured in Test Mode');
+  // Server-side provider configuration is checked before any membership or provider write.
+  const config = getPaymentProviderConfig();
+  if (!config.enabled) {
+    throw new CheckoutError(503, disabledMessage(config));
   }
 
   let membership;
@@ -95,6 +122,46 @@ const startCheckout = async ({ userId, planId }) => {
     throw error;
   }
 
+  const planSnapshot = {
+    planId: plan._id,
+    name: plan.name,
+    durationInMonths: plan.durationInMonths,
+    amount,
+  };
+
+  if (config.provider === PROVIDERS.DEMO) {
+    // Synthetic order id from the server. No Razorpay id/signature/keyId is created or faked.
+    const demoOrderId = newDemoOrderId();
+    try {
+      await Payment.create({
+        userId,
+        membershipId: membership._id,
+        planId: plan._id,
+        planSnapshot,
+        provider: PROVIDERS.DEMO,
+        simulated: true,
+        demoOrderId,
+        amount,
+        currency: 'INR',
+        status: 'Created',
+      });
+    } catch (error) {
+      await Membership.deleteOne({ _id: membership._id, status: 'Pending' });
+      if (error && error.code === DUPLICATE_KEY) {
+        throw new CheckoutError(409, 'This Demo order has already been recorded. Please retry.');
+      }
+      throw error;
+    }
+
+    return {
+      membership,
+      plan,
+      order: serializeDemoOrder({ orderId: demoOrderId, amount, membership, plan }),
+    };
+  }
+
+  // Razorpay Test Mode path (PAYMENT_PROVIDER=razorpay). Config already proved the key is
+  // a Test Mode key and a key secret exists, so live keys never reach the gateway here.
   let order;
   try {
     order = await razorpay.getClient().orders.create({
@@ -132,12 +199,9 @@ const startCheckout = async ({ userId, planId }) => {
       planId: plan._id,
       // Snapshot the exact plan this order was priced from. Later admin edits must not change
       // what this customer bought, and a later Plan deletion must not block activation.
-      planSnapshot: {
-        planId: plan._id,
-        name: plan.name,
-        durationInMonths: plan.durationInMonths,
-        amount,
-      },
+      planSnapshot,
+      provider: PROVIDERS.RAZORPAY,
+      simulated: false,
       razorpayOrderId: order.id,
       amount,
       currency: razorpay.DEFAULT_CURRENCY,
@@ -155,7 +219,7 @@ const startCheckout = async ({ userId, planId }) => {
   return {
     membership,
     plan,
-    order: serializeCheckoutOrder({ order, membership, plan }),
+    order: serializeRazorpayOrder({ order, membership, plan }),
   };
 };
 

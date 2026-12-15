@@ -105,6 +105,7 @@ const purchaseAndVerify = async ({ user, plan, label }) => {
 
 test.before(async () => {
   await connectTestDb();
+  process.env.PAYMENT_PROVIDER = 'razorpay';
   process.env.RAZORPAY_KEY_ID = 'rzp_test_prdharness';
   process.env.RAZORPAY_KEY_SECRET = KEY_SECRET;
   await Plan.deleteMany({ name: { $regex: `^${TEST_PLAN_PREFIX}` } });

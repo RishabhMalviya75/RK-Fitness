@@ -5,6 +5,8 @@ const helmet = require('helmet');
 
 const { buildCorsOptions } = require('./config/cors');
 const { connectDB, getDbState } = require('./config/db');
+const { ensurePaymentIndexes } = require('./config/paymentIndexes');
+const { getPublicPaymentStatus } = require('./config/payments');
 const { createEnsureDatabase } = require('./middleware/dbMiddleware');
 const { notFound, errorHandler } = require('./middleware/errorMiddleware');
 const authRoutes = require('./routes/authRoutes');
@@ -46,6 +48,7 @@ app.get('/api/health', (req, res) => {
     service: 'rk-fitness-server',
     status: 'ok',
     database,
+    payments: getPublicPaymentStatus(),
     timestamp: new Date().toISOString(),
   });
 });
@@ -75,6 +78,11 @@ if (require.main === module) {
       await connectDB();
       connected = true;
       console.log('MongoDB connected');
+      try {
+        await ensurePaymentIndexes();
+      } catch (error) {
+        console.error(`Payment index reconciliation failed: ${error.message}`);
+      }
     } catch (error) {
       console.error(`MongoDB connection failed: ${error.message}`);
       process.exitCode = 1;

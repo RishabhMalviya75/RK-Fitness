@@ -92,7 +92,9 @@ const stubClient = ({ reject = null } = {}) => ({
 
 test.before(async () => {
   await connectTestDb();
+  process.env.PAYMENT_PROVIDER = 'razorpay';
   process.env.RAZORPAY_KEY_ID = 'rzp_test_membershipsuite';
+  process.env.RAZORPAY_KEY_SECRET = 'memberships-test-key-secret-not-real';
   razorpay.setClient(stubClient());
 
   // Clear any membership, payment or plan rows left behind by a previous run.
@@ -135,7 +137,9 @@ test.after(async () => {
 });
 
 test.beforeEach(() => {
+  process.env.PAYMENT_PROVIDER = 'razorpay';
   process.env.RAZORPAY_KEY_ID = 'rzp_test_membershipsuite';
+  process.env.RAZORPAY_KEY_SECRET = 'memberships-test-key-secret-not-real';
   razorpay.setClient(stubClient());
 });
 

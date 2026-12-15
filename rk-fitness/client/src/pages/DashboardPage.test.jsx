@@ -103,9 +103,9 @@ const PAYMENT = {
   reference: 'pay_test_123',
 };
 
-const renderDashboard = () =>
+const renderDashboard = (initialEntries = ['/dashboard']) =>
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={initialEntries}>
       <DashboardPage />
     </MemoryRouter>
   );
@@ -138,6 +138,21 @@ describe('dashboard shell', () => {
 
     await userEvent.setup().click(screen.getByRole('button', { name: /Logout/i }));
     expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  test('shows a redirect notice from route state and lets the member dismiss it', async () => {
+    const notice = 'Admin access is required for that page.';
+    renderDashboard([{ pathname: '/dashboard', state: { notice } }]);
+
+    expect((await screen.findByRole('status')).textContent).toContain(notice);
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Dismiss notification' }));
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+
+  test('does not show a route notice when none was provided', async () => {
+    renderDashboard();
+    expect(await screen.findByText(/Welcome, Rohan Kulkarni/i)).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
   test('shows independent loading states for both history sections', async () => {
@@ -370,6 +385,33 @@ describe('payment history', () => {
 
     expect(await within(section).findByText('Plan unavailable')).toBeTruthy();
     expect(within(section).getAllByText('—').length).toBeGreaterThan(0);
+  });
+
+  test('labels simulated Demo payments distinctly from Razorpay rows', async () => {
+    getPaymentHistory.mockResolvedValue([
+      {
+        ...PAYMENT,
+        id: 'payment-demo',
+        reference: 'demo_pay_abc123',
+        provider: 'DEMO',
+        simulated: true,
+      },
+      {
+        ...PAYMENT,
+        id: 'payment-razorpay',
+        reference: 'pay_test_456',
+        provider: 'RAZORPAY',
+        simulated: false,
+      },
+    ]);
+    renderDashboard();
+    const section = sectionFor('Payment History');
+
+    expect(await within(section).findByText('demo_pay_abc123')).toBeTruthy();
+    expect(within(section).getByText('Demo (Simulated)')).toBeTruthy();
+    expect(within(section).getByText('Razorpay')).toBeTruthy();
+    expect(within(section).getByText(/no real money was charged/i)).toBeTruthy();
+    expect(within(section).getByText('pay_test_456')).toBeTruthy();
   });
 
   test('preserves every backend payment status', async () => {
