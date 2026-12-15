@@ -15,16 +15,17 @@ const membershipSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-membershipSchema.pre('validate', function ensureMembershipDates(next, ...args) {
+membershipSchema.pre('validate', function ensureMembershipDates() {
   if (this.status !== 'Pending') {
     if (!this.startDate || !this.endDate) {
-      return next(new Error('Active and Expired memberships require startDate and endDate'));
+      this.invalidate('startDate', 'Active and Expired memberships require startDate and endDate');
+      return;
     }
     if (this.endDate <= this.startDate) {
-      return next(new Error('endDate must be later than startDate'));
+      this.invalidate('endDate', 'endDate must be later than startDate');
+      return;
     }
   }
-  return next();
 });
 
 membershipSchema.index({ userId: 1, status: 1, endDate: -1 });

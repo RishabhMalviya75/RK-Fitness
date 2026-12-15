@@ -11,6 +11,7 @@ const Plan = require('../models/Plan');
 const User = require('../models/User');
 const razorpay = require('../config/razorpay');
 const { signCheckoutMessage } = require('../utils/verifySignature');
+const { addCalendarMonths } = require('../utils/membershipDates');
 const { confirmPayment, ConfirmationError } = require('../utils/paymentConfirmation');
 const { connectTestDb, disconnectTestDb, startServer, stopServer } = require('./helpers');
 
@@ -64,7 +65,14 @@ const DAY = 24 * 60 * 60 * 1000;
 let seq = 0;
 
 // Seeds a Pending membership + Created payment, returning what Stage 3 would have stored.
-const seedOrder = async ({ user, planDoc = plan, amount = 99900, status = 'Created', razorpayOrderId } = {}) => {
+const seedOrder = async ({
+  user,
+  planDoc = plan,
+  amount = 99900,
+  status = 'Created',
+  razorpayOrderId,
+  snapshot,
+} = {}) => {
   seq += 1;
   const membership = await Membership.create({
     userId: user._id,
@@ -82,9 +90,18 @@ const seedOrder = async ({ user, planDoc = plan, amount = 99900, status = 'Creat
     amount,
     currency: 'INR',
     status,
+    ...(snapshot ? { planSnapshot: snapshot } : {}),
   });
   return { membership, payment, orderId };
 };
+
+const snapshotFor = (planDoc, amount, overrides = {}) => ({
+  planId: planDoc._id,
+  name: planDoc.name,
+  durationInMonths: planDoc.durationInMonths,
+  amount,
+  ...overrides,
+});
 
 // Recreates the crash window: the Payment claim is committed, then the membership write dies
 // before the process could roll back (so the payment stays Captured with a matching id).
@@ -429,6 +446,191 @@ test('the existing Active membership is left unchanged by a renewal', async () =
   assert.equal(after.status, 'Active');
   assert.equal(after.startDate.toISOString(), before.start);
   assert.equal(after.endDate.toISOString(), before.end);
+});
+
+// 16b — activation must not rewrite pre-existing overlapping Active rows. Queueing after the
+// furthest end date means a sequential activation adds no further overlap.
+test('activation with overlapping Active terms queues after the latest end and leaves them unchanged', async () => {
+  const { user, token } = await signFor(uniqueEmail('overlap activation'));
+  const now = Date.now();
+  const first = await Membership.create({
+    userId: user._id,
+    planId: plan._id,
+    status: 'Active',
+    startDate: new Date(now - 20 * DAY),
+    endDate: new Date(now + 10 * DAY),
+  });
+  const second = await Membership.create({
+    userId: user._id,
+    planId: plan._id,
+    status: 'Active',
+    startDate: new Date(now - 5 * DAY),
+    endDate: new Date(now + 30 * DAY),
+  });
+
+  const { orderId } = await seedOrder({ user });
+  const paymentId = `pay_${RUN}_overlap_activation`;
+  fetchBehaviour = gatewayFor({ orderId, paymentId });
+
+  const { status, body } = await verify(token, signed({ orderId, paymentId }));
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.equal(body.activated, true);
+  assert.equal(
+    new Date(body.membership.startDate).toISOString(),
+    second.endDate.toISOString(),
+    'new term starts after the furthest existing end date'
+  );
+  assert.equal(
+    new Date(body.membership.endDate).toISOString(),
+    addCalendarMonths(second.endDate, 1).toISOString()
+  );
+
+  for (const original of [first, second]) {
+    const stored = await Membership.findById(original._id);
+    assert.equal(stored.status, 'Active');
+    assert.equal(stored.startDate.toISOString(), original.startDate.toISOString());
+    assert.equal(stored.endDate.toISOString(), original.endDate.toISOString());
+  }
+});
+
+// 16a — the snapshot, not a subsequently edited Plan, decides the granted duration.
+test('verification uses the purchase-time duration after the plan changes', async () => {
+  const { user, token } = await signFor(uniqueEmail('snapshot verify'));
+  const snapPlan = await Plan.create({
+    name: `${TEST_PLAN_PREFIX}Six Month Snapshot`,
+    durationInMonths: 6,
+    price: 4999,
+    description: 'Six month snapshot',
+  });
+  const amount = 499900;
+  const { membership, orderId } = await seedOrder({
+    user,
+    planDoc: snapPlan,
+    amount,
+    snapshot: snapshotFor(snapPlan, amount),
+  });
+
+  await Plan.updateOne(
+    { _id: snapPlan._id },
+    { $set: { name: `${TEST_PLAN_PREFIX}Changed`, durationInMonths: 12 } }
+  );
+
+  const paymentId = `pay_${RUN}_snapshot`;
+  fetchBehaviour = gatewayFor({ orderId, paymentId, amount });
+  const { status, body } = await verify(token, signed({ orderId, paymentId }));
+  assert.equal(status, 200, JSON.stringify(body));
+  assert.equal(body.activated, true);
+
+  const activated = await Membership.findById(membership._id);
+  assert.equal(
+    activated.endDate.toISOString(),
+    addCalendarMonths(activated.startDate, 6).toISOString(),
+    'six bought months, not the plan’s new twelve'
+  );
+});
+
+// 16b — a valid snapshot keeps working after the live Plan is deleted.
+test('verification activates a snapshot-backed payment after the plan is deleted', async () => {
+  const { user, token } = await signFor(uniqueEmail('snapshot deleted plan'));
+  const snapPlan = await Plan.create({
+    name: `${TEST_PLAN_PREFIX}Deleted Snapshot`,
+    durationInMonths: 2,
+    price: 1799,
+    description: 'Deleted after order',
+  });
+  const amount = 179900;
+  const { membership, orderId } = await seedOrder({
+    user,
+    planDoc: snapPlan,
+    amount,
+    snapshot: snapshotFor(snapPlan, amount),
+  });
+  await Plan.deleteOne({ _id: snapPlan._id });
+
+  const paymentId = `pay_${RUN}_snapshot_deleted`;
+  fetchBehaviour = gatewayFor({ orderId, paymentId, amount });
+  const { status, body } = await verify(token, signed({ orderId, paymentId }));
+  assert.equal(status, 200, JSON.stringify(body));
+
+  const activated = await Membership.findById(membership._id);
+  assert.equal(activated.status, 'Active');
+  assert.equal(
+    activated.endDate.toISOString(),
+    addCalendarMonths(activated.startDate, 2).toISOString()
+  );
+});
+
+// 16c — documented legacy fallback: no snapshot means the live Plan is the only source.
+test('legacy payments without a snapshot use the current plan duration', async () => {
+  const { user, token } = await signFor(uniqueEmail('legacy fallback'));
+  const legacyPlan = await Plan.create({
+    name: `${TEST_PLAN_PREFIX}Legacy`,
+    durationInMonths: 2,
+    price: 1799,
+    description: 'Legacy payment',
+  });
+  const amount = 179900;
+  const { membership, orderId } = await seedOrder({ user, planDoc: legacyPlan, amount });
+  await Plan.updateOne({ _id: legacyPlan._id }, { $set: { durationInMonths: 3 } });
+
+  const paymentId = `pay_${RUN}_legacy`;
+  fetchBehaviour = gatewayFor({ orderId, paymentId, amount });
+  const { status } = await verify(token, signed({ orderId, paymentId }));
+  assert.equal(status, 200);
+
+  const activated = await Membership.findById(membership._id);
+  assert.equal(
+    activated.endDate.toISOString(),
+    addCalendarMonths(activated.startDate, 3).toISOString(),
+    'the live plan is used only when no purchase-time snapshot exists'
+  );
+});
+
+// 16d — with no snapshot and no plan, no duration can be established. Refuse, never guess.
+test('a legacy payment whose plan is deleted is refused without inventing a duration', async () => {
+  const { user, token } = await signFor(uniqueEmail('legacy deleted plan'));
+  const legacyPlan = await Plan.create({
+    name: `${TEST_PLAN_PREFIX}Legacy Deleted`,
+    durationInMonths: 1,
+    price: 999,
+    description: 'Legacy deleted plan',
+  });
+  const { membership, payment, orderId } = await seedOrder({ user, planDoc: legacyPlan });
+  await Plan.deleteOne({ _id: legacyPlan._id });
+
+  const paymentId = `pay_${RUN}_legacy_deleted`;
+  fetchBehaviour = gatewayFor({ orderId, paymentId });
+  const { status, body } = await verify(token, signed({ orderId, paymentId }));
+  assert.equal(status, 409);
+  assert.match(body.message, /snapshot|plan/i);
+
+  assert.equal((await Membership.findById(membership._id)).status, 'Pending');
+  assert.equal((await Payment.findById(payment._id)).status, 'Created', 'nothing was claimed');
+});
+
+// 16e — a corrupt snapshot cannot silently grant a term for a different amount.
+test('a snapshot amount that disagrees with the order is refused', async () => {
+  const { user, token } = await signFor(uniqueEmail('snapshot amount'));
+  const snapPlan = await Plan.create({
+    name: `${TEST_PLAN_PREFIX}Amount Snapshot`,
+    durationInMonths: 1,
+    price: 999,
+    description: 'Snapshot amount check',
+  });
+  const { membership, payment, orderId } = await seedOrder({
+    user,
+    planDoc: snapPlan,
+    snapshot: snapshotFor(snapPlan, 100),
+  });
+
+  const paymentId = `pay_${RUN}_snapshot_amount`;
+  fetchBehaviour = gatewayFor({ orderId, paymentId });
+  const { status, body } = await verify(token, signed({ orderId, paymentId }));
+  assert.equal(status, 409);
+  assert.match(body.message, /snapshot/i);
+
+  assert.equal((await Membership.findById(membership._id)).status, 'Pending');
+  assert.equal((await Payment.findById(payment._id)).status, 'Created', 'nothing was claimed');
 });
 
 // 17

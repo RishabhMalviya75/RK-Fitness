@@ -1,10 +1,13 @@
 // One place that may turn a verified Razorpay payment into an Active membership.
 // Stage 4 calls it from POST /api/payments/verify; Stage 5's webhook must call the
 // same function so there is never a second activation pathway with different dates.
+const mongoose = require('mongoose');
 const Membership = require('../models/Membership');
 const Payment = require('../models/Payment');
 const Plan = require('../models/Plan');
+const User = require('../models/User');
 const { computeMembershipWindow } = require('./membershipDates');
+const { isClosedPendingMembership } = require('./pendingPurchase');
 
 class ConfirmationError extends Error {
   constructor(status, message) {
@@ -16,11 +19,42 @@ class ConfirmationError extends Error {
 
 const CAPTURED = 'captured';
 
+const isUsableDuration = (value) => Number.isInteger(value) && value > 0;
+
+// The duration this payment bought. New rows carry an immutable purchase-time snapshot, so a
+// later Plan edit or deletion cannot change what is granted. Legacy rows (created before the
+// snapshot existed) have no purchase-time duration; they fall back to the live Plan, which is
+// the only value that can be established. If the plan is gone, activation is refused rather
+// than guessing a duration.
+const resolveDurationInMonths = async (payment) => {
+  const snapshotDuration = payment.planSnapshot && payment.planSnapshot.durationInMonths;
+  if (isUsableDuration(snapshotDuration)) return snapshotDuration;
+
+  const plan = await Plan.findById(payment.planId);
+  if (!plan) {
+    throw new ConfirmationError(
+      409,
+      'This payment has no purchase-time plan snapshot and its plan no longer exists'
+    );
+  }
+  return plan.durationInMonths;
+};
+
+// A snapshot is only an audit copy; it must never disagree with the amount the order was
+// created for. A mismatch means the local record is corrupt, so no money is applied.
+const assertSnapshotAmount = (payment) => {
+  const snapshot = payment.planSnapshot;
+  if (!snapshot || !Number.isInteger(snapshot.amount)) return;
+  if (snapshot.amount !== payment.amount) {
+    throw new ConfirmationError(409, 'The purchase-time snapshot does not match the order amount');
+  }
+};
+
 // Razorpay reports `amount` as an INTEGER in the smallest currency unit - paise for INR
 // (https://razorpay.com/docs/api/payments/fetch-with-id/: "The payment amount in currency
 // subunits. For example, for an amount of ₹1 enter 100."). Both sides are compared in paise,
-// exactly: a one-paise difference fails, and a rupee reading is never accepted as an
-// alternative (it would let a gateway that sent 999 for a 99900 order pass).
+// exactly: a one-paise difference fails, and a rupee reading is never accepted as an alternative
+// (it would let a gateway that sent 999 for a 99900 order pass).
 const isMinorAmount = (value) => Number.isInteger(value) && value > 0;
 const sameMinorAmount = (gatewayAmount, storedAmount) =>
   isMinorAmount(gatewayAmount) && isMinorAmount(storedAmount) && gatewayAmount === storedAmount;
@@ -45,7 +79,9 @@ const assertConsistent = (payment, gatewayPayment) => {
   if (gatewayOrderId && gatewayOrderId !== payment.razorpayOrderId) {
     throw new ConfirmationError(409, 'The payment does not belong to this order');
   }
-  const knownPaymentId = payment.razorpayPaymentId;
+  // A Failed row may carry the id of a failed attempt; a later captured attempt for the same
+  // order is a different payment and may replace it. Captured rows remain immutable.
+  const knownPaymentId = payment.status === 'Failed' ? null : payment.razorpayPaymentId;
   if (knownPaymentId && knownPaymentId !== gatewayPayment.id) {
     throw new ConfirmationError(409, 'A different payment is already recorded for this order');
   }
@@ -73,21 +109,37 @@ const findOwnedPayment = async ({ userId, razorpayOrderId, expectedUserId }) => 
   return payment;
 };
 
-// Activates the Pending membership this payment belongs to. The conditional update on
-// status:'Pending' is what makes duplicates and concurrent callers harmless: exactly one
-// of them can flip the row, and the loser performs no date arithmetic at all.
+// Activates the Pending membership this payment belongs to. The conditional update is what
+// makes duplicates and concurrent callers harmless: exactly one of them can flip the row,
+// and the loser performs no date arithmetic at all.
+// Within a MongoDB transaction, this function reads the latest Active membership timeline
+// after acquiring per-user serialization, then calculates and applies the new membership window.
+// The shared per-user write (membershipActivationVersion increment on the User document) ensures
+// competing transactions conflict and retry rather than independently calculating the same window.
+// Transaction callback must contain only retry-safe database operations.
+// Per the design: external Razorpay API calls are made OUTSIDE the transaction.
 const activateMembership = async ({ payment, durationInMonths, session }) => {
   const membership = await Membership.findById(payment.membershipId).session(session || null);
   if (!membership) throw new ConfirmationError(409, 'The membership for this payment no longer exists');
   if (membership.userId.toString() !== payment.userId.toString()) {
     throw new ConfirmationError(409, 'The payment and membership belong to different users');
   }
-  if (membership.status !== 'Pending') {
+  if (membership.status !== 'Pending' && !isClosedPendingMembership(membership)) {
     // Already activated (idempotent replay) — report it without touching dates again.
     return { membership, activated: false };
   }
 
-  // D1: queue after the Active membership's endDate; otherwise start now.
+  // === Per-user serialization point ===
+  // Acquire a shared write on the user's document to serialize competing activations.
+  // The membershipActivationVersion increment ensures concurrent transactions conflict.
+  const user = await User.findById(membership.userId).session(session || null);
+  if (!user) throw new ConfirmationError(409, 'User not found');
+  user.membershipActivationVersion += 1;
+  await user.save({ session: session || null });
+
+  // D1: queue after the furthest Active endDate; otherwise start now. Using the maximum end
+  // also means a new term cannot extend a pre-existing overlap between stored Active rows.
+  // Re-read Active memberships AFTER acquiring the per-user write.
   const active = await Membership.findOne({
     userId: membership.userId,
     status: 'Active',
@@ -102,7 +154,13 @@ const activateMembership = async ({ payment, durationInMonths, session }) => {
   });
 
   const updated = await Membership.findOneAndUpdate(
-    { _id: membership._id, status: 'Pending' },
+    {
+      _id: membership._id,
+      $or: [
+        { status: 'Pending' },
+        { status: 'Expired', startDate: null, endDate: null },
+      ],
+    },
     { $set: { status: 'Active', startDate, endDate } },
     { new: true, session: session || null, context: 'query' }
   );
@@ -115,9 +173,34 @@ const activateMembership = async ({ payment, durationInMonths, session }) => {
   return { membership: updated, activated: true };
 };
 
-/**
- * Confirms one Razorpay payment and activates its membership at most once.
+/** Executes a transaction callback with automatic retry handling via MongoDB driver.
  *
+ * MongoDB driver v7.x withTransaction() automatically:
+ * - Retries the callback for TransientTransactionError (bounded limit)
+ * - Handles UnknownTransactionCommitResult by retrying commit() before aborting
+ * - Manages session start/end internally
+ *
+ * The callback must contain only retry-safe database operations (idempotent writes).
+ * External Razorpay API calls must remain outside the transaction.
+ */
+async function runTransactionCallback(callback) {
+  const session = await mongoose.startSession();
+  try {
+    const result = await session.withTransaction(async (txnSession) => {
+      // All database operations should use txnSession for transaction consistency.
+      // The provided session is the transaction session; pass it to all database operations.
+      return callback(txnSession);
+    });
+    return result;
+  } catch (error) {
+    throw error;
+  } finally {
+    await session.endSession().catch(() => {});
+  }
+}
+
+/** Confirms one Razorpay payment and activates its membership at most once. */
+/**
  * Returns { payment, membership, activated } — `activated: false` means the membership was
  * already Active, so the call changed nothing but the Pending membership has been reached
  * (the caller should answer idempotently). A replay of a captured payment whose membership is
@@ -126,6 +209,18 @@ const activateMembership = async ({ payment, durationInMonths, session }) => {
  *
  * `gatewayPayment` is the payment as fetched from Razorpay (or, in tests, a fixture with
  * the same shape). `provenance` records how the confirmation arrived.
+ *
+ * This function uses a MongoDB transaction with a shared per-user write to serialize
+ * competing activations for the same user. External Razorpay API calls are made outside
+ * the transaction. The transaction callback contains only retry-safe database operations.
+ *
+ * Important: The transaction callback may execute more than once due to retries.
+ * It must therefore contain only retry-safe database operations.
+ * Do not send duplicate external responses, emails, notifications, or gateway requests
+ * from inside the callback.
+ * Always end the session in a finally block.
+ * Ensure a failed transaction cannot leave a Payment claimed while its Membership remains
+ * unactivated.
  */
 const confirmPayment = async ({
   userId,
@@ -135,14 +230,19 @@ const confirmPayment = async ({
   gatewayPayment,
   provenance,
 }) => {
+  // Step 1: Verify payment with Razorpay OUTSIDE the transaction.
   const payment = await findOwnedPayment({ userId, razorpayOrderId, expectedUserId });
 
-  if (payment.razorpayPaymentId && payment.razorpayPaymentId !== razorpayPaymentId) {
+  if (
+    payment.razorpayPaymentId &&
+    payment.razorpayPaymentId !== razorpayPaymentId &&
+    payment.status !== 'Failed'
+  ) {
     throw new ConfirmationError(409, 'A different payment is already recorded for this order');
   }
 
-  const plan = await Plan.findById(payment.planId);
-  if (!plan) throw new ConfirmationError(409, 'The plan for this payment no longer exists');
+  assertSnapshotAmount(payment);
+  const durationInMonths = await resolveDurationInMonths(payment);
 
   // Replay: this exact payment is already confirmed. The gateway view is re-checked first
   // (captured + consistent), so a forged or conflicting payment cannot trigger recovery.
@@ -153,9 +253,9 @@ const confirmPayment = async ({
     // Self-heal: a crash between the payment claim and activation leaves Captured + Pending.
     // activateMembership only flips a row that is still Pending, so a recovery activates once,
     // never extends dates again, and racing replays cannot double-activate.
-    const { membership, activated } = await activateMembership({
-      payment,
-      durationInMonths: plan.durationInMonths,
+    // Even within a transaction, the per-user write ensures competing replays conflict.
+    const { membership, activated } = await runTransactionCallback(async (session) => {
+      return activateMembership({ payment, durationInMonths, session });
     });
     return { payment, membership, activated };
   }
@@ -163,46 +263,62 @@ const confirmPayment = async ({
   assertCaptured(gatewayPayment);
   assertConsistent(payment, gatewayPayment);
 
-  // Claim the payment atomically: only one caller can move it out of a non-Captured state.
-  const claimed = await Payment.findOneAndUpdate(
-    {
-      _id: payment._id,
-      status: { $in: ['Created', 'Pending'] },
-      $or: [{ razorpayPaymentId: { $exists: false } }, { razorpayPaymentId: null }, { razorpayPaymentId }],
-    },
-    { $set: { status: 'Captured', razorpayPaymentId, confirmedVia: provenance } },
-    { new: true }
-  );
+  // Step 2: Claim the payment AND serialize within a MongoDB transaction.
+  // The transaction callback serializes competing activations for the same user
+  // via the per-user membershipActivationVersion.
+  const result = await runTransactionCallback(async (session) => {
+    // Claim the payment atomically within the transaction.
+    // Only one caller can move a non-Captured payment to Captured.
+    const claimed = await Payment.findOneAndUpdate(
+      {
+        _id: payment._id,
+        status: { $in: ['Created', 'Pending', 'Failed'] },
+        $or: [
+          // A failed attempt's id never blocks a later captured attempt on the same order.
+          { status: 'Failed' },
+          { razorpayPaymentId: { $exists: false } },
+          { razorpayPaymentId: null },
+          { razorpayPaymentId },
+        ],
+      },
+      { $set: { status: 'Captured', razorpayPaymentId, confirmedVia: provenance } },
+      { session, new: true }
+    );
 
-  if (!claimed) {
-    // Someone else confirmed it first; return the settled state idempotently.
-    const settled = await Payment.findById(payment._id);
-    if (settled && settled.status === 'Captured' && settled.razorpayPaymentId === razorpayPaymentId) {
-      // Same self-heal as the replay above: the winner may still be mid-activation.
-      const { membership, activated } = await activateMembership({
-        payment: settled,
-        durationInMonths: plan.durationInMonths,
-      });
-      return { payment: settled, membership, activated };
+    if (!claimed) {
+      // Someone else confirmed it first; return the settled state idempotently.
+      const settled = await Payment.findById(payment._id);
+      if (settled && settled.status === 'Captured' && settled.razorpayPaymentId === razorpayPaymentId) {
+        // Same self-heal as the replay above: the winner may still be mid-activation.
+        // Even within a transaction, the per-user write ensures competing replays conflict.
+        const { membership, activated } = await activateMembership({ payment: settled, durationInMonths, session });
+        return { payment: settled, membership, activated };
+      }
+      throw new ConfirmationError(409, 'This payment is already being processed');
     }
-    throw new ConfirmationError(409, 'This payment is already being processed');
-  }
 
-  try {
+    // Step 3: Activate the membership within the same transaction,
+    // after acquiring the per-user serialization write.
     const { membership, activated } = await activateMembership({
       payment: claimed,
-      durationInMonths: plan.durationInMonths,
+      durationInMonths,
+      session,
     });
+
     return { payment: claimed, membership, activated };
-  } catch (error) {
-    // The membership could not be activated: put the payment back so a retry can succeed
-    // rather than leaving it Captured with nothing granted.
-    await Payment.updateOne(
-      { _id: claimed._id, status: 'Captured', razorpayPaymentId },
-      { $set: { status: 'Pending' }, $unset: { razorpayPaymentId: '' } }
-    ).catch(() => {});
-    throw error;
-  }
+  });
+
+  // Step 4: The transaction committed; return its result.
+  return result;
 };
+
+/** Helper: idempotent session-abort that catches errors gracefully. */
+async function endSessionSafely(session) {
+  try {
+    if (session && session.endSession) await session.endSession();
+  } catch (e) {
+    // Best-effort cleanup; do not let session errors mask the original error.
+  }
+}
 
 module.exports = { confirmPayment, ConfirmationError, sameMinorAmount, assertCaptured, assertConsistent };

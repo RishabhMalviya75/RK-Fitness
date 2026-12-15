@@ -165,11 +165,40 @@ test('a successful order uses the DB price in paise and persists Payment + Pendi
   assert.equal(payment.userId.toString(), user._id.toString());
   assert.equal(payment.membershipId.toString(), body.order.membershipId);
   assert.equal(payment.planId.toString(), plan._id.toString());
+  assert.equal(payment.planSnapshot.planId.toString(), plan._id.toString());
+  assert.equal(payment.planSnapshot.name, `${TEST_PLAN_PREFIX}Monthly`);
+  assert.equal(payment.planSnapshot.durationInMonths, 1, 'duration is fixed when the order is created');
+  assert.equal(payment.planSnapshot.amount, 99900, 'snapshot amount is the same paise amount');
 
   const membership = await Membership.findById(body.order.membershipId);
   assert.equal(membership.status, 'Pending');
   assert.equal(membership.startDate, null);
   assert.equal(membership.endDate, null);
+});
+
+test('the purchase snapshot is fixed at order time even if the plan is edited afterwards', async (t) => {
+  const snapPlan = await Plan.create({
+    name: `${TEST_PLAN_PREFIX}Snapshot Six`,
+    durationInMonths: 6,
+    price: 4999,
+    description: 'Snapshot plan',
+  });
+  const token = await signFor(uniqueEmail(t.name));
+
+  const { status, body } = await createOrder(token, { planId: snapPlan._id.toString() });
+  assert.equal(status, 201);
+  assert.equal(body.order.amount, 499900);
+
+  await Plan.updateOne(
+    { _id: snapPlan._id },
+    { $set: { name: `${TEST_PLAN_PREFIX}Renamed`, durationInMonths: 12, price: 1 } }
+  );
+
+  const payment = await Payment.findOne({ razorpayOrderId: body.order.id });
+  assert.equal(payment.planSnapshot.name, `${TEST_PLAN_PREFIX}Snapshot Six`);
+  assert.equal(payment.planSnapshot.durationInMonths, 6, 'a later edit does not rewrite history');
+  assert.equal(payment.planSnapshot.amount, 499900, 'the paid amount and snapshot agree');
+  assert.equal(payment.amount, 499900);
 });
 
 test('a second create-order while one is pending is rejected with 409', async (t) => {

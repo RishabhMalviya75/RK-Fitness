@@ -9,6 +9,10 @@ const WebhookEvent = require('../models/WebhookEvent');
 const razorpay = require('../config/razorpay');
 const { verifyWebhookSignature } = require('../utils/verifySignature');
 const { confirmPayment, ConfirmationError } = require('../utils/paymentConfirmation');
+const {
+  expireStalePendingMemberships,
+  closePendingMembership,
+} = require('../utils/pendingPurchase');
 
 const ENGINE = 'node';
 // A Processing row older than this is treated as a crash leftover and may be reclaimed.
@@ -101,6 +105,10 @@ const handleCaptured = async ({ row, orderId, paymentId, payload }) => {
     throw new ConfirmationError(502, 'Could not confirm the payment with the gateway');
   }
 
+  // The gateway has confirmed capture, so a stale checkout may be closed first: confirmPayment
+  // revives a closed Pending row, and capture always wins over expiry.
+  await expireStalePendingMemberships({ membershipId: payment.membershipId });
+
   await confirmPayment({
     expectedUserId: payment.userId,
     razorpayOrderId: payment.razorpayOrderId,
@@ -128,7 +136,21 @@ const handleFailed = async ({ orderId, paymentId }) => {
     { new: true }
   );
 
-  if (!updated) return { status: 'Ignored', error: 'Payment already settled; failure not applied' };
+  if (!updated) {
+    // A retry may arrive after the Payment was already marked Failed (for example, the first
+    // attempt released the slot but its audit write failed). Releasing is idempotent; a
+    // Captured/Refunded row is still never touched.
+    const current = await Payment.findById(payment._id);
+    if (current && current.status === 'Failed') {
+      await closePendingMembership(payment.membershipId);
+      return { status: 'Processed', paymentStatus: 'Failed' };
+    }
+    return { status: 'Ignored', error: 'Payment already settled; failure not applied' };
+  }
+
+  // Verified failure releases the single pending slot. The Payment row stays Failed forever,
+  // and the membership keeps null dates so it is visibly a closed checkout, not a term.
+  await closePendingMembership(payment.membershipId);
   return { status: 'Processed', paymentStatus: 'Failed' };
 };
 

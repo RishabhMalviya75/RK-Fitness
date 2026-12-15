@@ -12,6 +12,7 @@ const User = require('../models/User');
 const WebhookEvent = require('../models/WebhookEvent');
 const razorpay = require('../config/razorpay');
 const { signWebhookBody } = require('../utils/verifySignature');
+const { addCalendarMonths } = require('../utils/membershipDates');
 const { connectTestDb, disconnectTestDb, startServer, stopServer } = require('./helpers');
 
 const TEST_PLAN_PREFIX = 'Webhook Test Plan ';
@@ -45,6 +46,13 @@ const stubClient = () => {
 
 const DAY = 24 * 60 * 60 * 1000;
 
+// Makes the server's own 30-minute check see an old checkout without sleeping.
+const ageMembership = (membershipId, minutes = 31) =>
+  Membership.collection.updateOne(
+    { _id: membershipId },
+    { $set: { createdAt: new Date(Date.now() - minutes * 60 * 1000) } }
+  );
+
 const makeUser = async (label) => {
   seq += 1;
   return User.create({
@@ -55,7 +63,14 @@ const makeUser = async (label) => {
   });
 };
 
-const seedOrder = async ({ user, planDoc = plan, amount = 99900, status = 'Created', orderId } = {}) => {
+const seedOrder = async ({
+  user,
+  planDoc = plan,
+  amount = 99900,
+  status = 'Created',
+  orderId,
+  snapshot,
+} = {}) => {
   seq += 1;
   const membership = await Membership.create({
     userId: user._id,
@@ -73,9 +88,17 @@ const seedOrder = async ({ user, planDoc = plan, amount = 99900, status = 'Creat
     amount,
     currency: 'INR',
     status,
+    ...(snapshot ? { planSnapshot: snapshot } : {}),
   });
   return { membership, payment, orderId: razorpayOrderId };
 };
+
+const snapshotFor = (planDoc, amount) => ({
+  planId: planDoc._id,
+  name: planDoc.name,
+  durationInMonths: planDoc.durationInMonths,
+  amount,
+});
 
 const gatewayFor = ({ orderId, paymentId, amount = 99900, currency = 'INR', status = 'captured' }) => ({
   id: paymentId,
@@ -158,14 +181,19 @@ test.before(async () => {
 
 test.after(async () => {
   razorpay.setClient(null);
-  const users = await User.find({ email: TEST_EMAIL_RE }).select('_id');
-  const ids = users.map((u) => u._id);
-  await Payment.deleteMany({ userId: { $in: ids } });
-  await Membership.deleteMany({ userId: { $in: ids } });
-  await User.deleteMany({ email: TEST_EMAIL_RE });
-  await WebhookEvent.deleteMany({ eventId: { $regex: `^evt_${RUN}_` } });
-  await Plan.deleteMany({ name: { $regex: `^${TEST_PLAN_PREFIX}` } });
-  await disconnectTestDb();
+  try {
+    const users = await User.find({ email: TEST_EMAIL_RE }).select('_id');
+    const ids = users.map((u) => u._id);
+    await Payment.deleteMany({ userId: { $in: ids } });
+    await Membership.deleteMany({ userId: { $in: ids } });
+    await User.deleteMany({ email: TEST_EMAIL_RE });
+    await WebhookEvent.deleteMany({ eventId: { $regex: `^evt_${RUN}_` } });
+    await Plan.deleteMany({ name: { $regex: `^${TEST_PLAN_PREFIX}` } });
+  } finally {
+    // The listener must be closed before the database connection is released.
+    await stopServer(server);
+    await disconnectTestDb();
+  }
 });
 
 test.beforeEach(() => {
@@ -192,6 +220,55 @@ test('a correctly signed payment.captured activates the pending membership', asy
   assert.equal(after.status, 'Active');
   assert.ok(after.startDate instanceof Date);
   assert.ok(after.endDate instanceof Date);
+});
+
+// 1a — the webhook, like checkout verify, must honour the purchase-time snapshot.
+test('a captured webhook uses the snapshot after the plan changes and stays idempotent', async () => {
+  const user = await makeUser('snapshot');
+  const snapPlan = await Plan.create({
+    name: `${TEST_PLAN_PREFIX}Snapshot Six`,
+    durationInMonths: 6,
+    price: 4999,
+    description: 'Webhook snapshot plan',
+  });
+  const amount = 499900;
+  const { membership, orderId } = await seedOrder({
+    user,
+    planDoc: snapPlan,
+    amount,
+    snapshot: snapshotFor(snapPlan, amount),
+  });
+  await Plan.updateOne(
+    { _id: snapPlan._id },
+    { $set: { name: `${TEST_PLAN_PREFIX}Changed`, durationInMonths: 12 } }
+  );
+
+  const paymentId = `pay_${RUN}_snapshot`;
+  fetchBehaviour = gatewayFor({ orderId, paymentId, amount });
+  const event = capturedEvent({ eventId: eventIdFor('snapshot'), orderId, paymentId, amount });
+
+  const first = await deliver(event);
+  assert.equal(first.status, 200);
+  assert.equal(first.body.status, 'Processed');
+
+  const activated = await Membership.findById(membership._id);
+  assert.equal(activated.status, 'Active');
+  assert.equal(
+    activated.endDate.toISOString(),
+    addCalendarMonths(activated.startDate, 6).toISOString(),
+    'six bought months, not the plan’s new twelve'
+  );
+
+  const callsAfterFirst = fetchCalls.length;
+  const second = await deliver(event);
+  assert.equal(second.status, 200);
+  assert.equal(second.body.status, 'Processed');
+  assert.equal(fetchCalls.length, callsAfterFirst, 'a duplicate event does no gateway work');
+  assert.equal(await Membership.countDocuments({ userId: user._id, status: 'Active' }), 1);
+  assert.equal(await Payment.countDocuments({ userId: user._id, status: 'Captured' }), 1);
+
+  const unchanged = await Membership.findById(membership._id);
+  assert.equal(unchanged.endDate.toISOString(), activated.endDate.toISOString());
 });
 
 // 2
@@ -420,17 +497,28 @@ test('a currency mismatch is refused', async () => {
 });
 
 // 14
-test('a payment.failed event moves an unpaid order to Failed and never activates', async () => {
+test('a verified payment.failed moves an unpaid order to Failed and releases the pending slot', async () => {
   const user = await makeUser('failed');
   const { membership, orderId } = await seedOrder({ user });
   const paymentId = `pay_${RUN}_fail`;
-  const response = await deliver(failedEvent({ eventId: eventIdFor('fail'), orderId, paymentId }));
+  const eventId = eventIdFor('fail');
+  const response = await deliver(failedEvent({ eventId, orderId, paymentId }));
   assert.equal(response.status, 200);
   assert.equal(response.body.status, 'Processed');
   const payment = await Payment.findOne({ razorpayOrderId: orderId });
   assert.equal(payment.status, 'Failed');
+  assert.equal(payment.razorpayPaymentId, paymentId, 'the failed attempt remains auditable');
   const after = await Membership.findById(membership._id);
-  assert.equal(after.status, 'Pending', 'a failure never activates or expires anything');
+  assert.equal(after.status, 'Expired', 'the pending slot is released');
+  assert.equal(after.startDate, null);
+  assert.equal(after.endDate, null);
+
+  // The closed checkout is not a membership term, and a new purchase is now allowed.
+  const fresh = await seedOrder({ user });
+  assert.notEqual(fresh.membership._id.toString(), membership._id.toString());
+  assert.equal(await Membership.countDocuments({ userId: user._id, status: 'Pending' }), 1);
+  const row = await WebhookEvent.findOne({ eventId });
+  assert.equal(row.paymentStatus, 'Failed');
 });
 
 // 15
@@ -448,6 +536,69 @@ test('a late payment.failed after capture does not undo the purchase', async () 
   assert.equal(payment.status, 'Captured');
   const after = await Membership.findById(membership._id);
   assert.equal(after.status, 'Active');
+});
+
+// 15b
+test('a late capture after a verified failure activates that order instead of losing the payment', async () => {
+  const user = await makeUser('failthencap');
+  const { membership, payment, orderId } = await seedOrder({ user });
+  const failedPaymentId = `pay_${RUN}_first_attempt`;
+  const capturedPaymentId = `pay_${RUN}_second_attempt`;
+
+  const failed = await deliver(failedEvent({ eventId: eventIdFor('failthencap-f'), orderId, paymentId: failedPaymentId }));
+  assert.equal(failed.body.status, 'Processed');
+  assert.equal((await Payment.findById(payment._id)).status, 'Failed');
+  assert.equal((await Membership.findById(membership._id)).status, 'Expired');
+
+  // Razorpay orders can have more than one attempt: the captured attempt has a new id.
+  fetchBehaviour = gatewayFor({ orderId, paymentId: capturedPaymentId });
+  const captured = await deliver(capturedEvent({ eventId: eventIdFor('failthencap-c'), orderId, paymentId: capturedPaymentId }));
+  assert.equal(captured.status, 200);
+  assert.equal(captured.body.status, 'Processed');
+
+  const after = await Payment.findById(payment._id);
+  assert.equal(after.status, 'Captured', 'capture is the gateway final truth');
+  assert.equal(after.razorpayPaymentId, capturedPaymentId);
+  const activated = await Membership.findById(membership._id);
+  assert.equal(activated.status, 'Active');
+  assert.ok(activated.startDate && activated.endDate);
+  assert.equal(await Payment.countDocuments({ userId: user._id }), 1, 'the audit row is reused, not duplicated');
+});
+
+// 15c
+test('a captured event after 30 minutes still activates the paid checkout', async () => {
+  const user = await makeUser('expiredcapture');
+  const { membership, orderId } = await seedOrder({ user });
+  await ageMembership(membership._id);
+  const paymentId = `pay_${RUN}_expcap`;
+  fetchBehaviour = gatewayFor({ orderId, paymentId });
+
+  const response = await deliver(capturedEvent({ eventId: eventIdFor('expiredcapture'), orderId, paymentId }));
+  assert.equal(response.status, 200);
+  assert.equal(response.body.status, 'Processed');
+
+  const after = await Membership.findById(membership._id);
+  assert.equal(after.status, 'Active', 'capture wins over expiry');
+  assert.ok(after.startDate && after.endDate);
+});
+
+// 15d
+test('a duplicate failure delivery does not change the released slot twice', async () => {
+  const user = await makeUser('failedupe');
+  const { membership, orderId } = await seedOrder({ user });
+  const paymentId = `pay_${RUN}_faildupe`;
+  const event = failedEvent({ eventId: eventIdFor('faildupe'), orderId, paymentId });
+
+  assert.equal((await deliver(event)).body.status, 'Processed');
+  const afterFirst = await Membership.findById(membership._id);
+  assert.equal(afterFirst.status, 'Expired');
+
+  const duplicate = await deliver(event);
+  assert.equal(duplicate.status, 200);
+  assert.notEqual(duplicate.body.status, 'Retry');
+  const afterSecond = await Membership.findById(membership._id);
+  assert.equal(afterSecond.status, 'Expired');
+  assert.equal(await Payment.countDocuments({ razorpayOrderId: orderId }), 1);
 });
 
 // 16

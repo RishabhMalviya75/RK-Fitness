@@ -1,0 +1,154 @@
+// Shared checkout start used by both the current payment API and the legacy purchase route.
+// It is the only path that creates a Pending membership plus its Razorpay order and Payment
+// row, so the legacy endpoint can never leave a Pending membership with no payment flow.
+const mongoose = require('mongoose');
+const Membership = require('../models/Membership');
+const Payment = require('../models/Payment');
+const Plan = require('../models/Plan');
+const razorpay = require('../config/razorpay');
+const {
+  expireStalePendingMemberships,
+  closePendingMembership,
+} = require('./pendingPurchase');
+
+const DUPLICATE_KEY = 11000;
+
+class CheckoutError extends Error {
+  constructor(status, message, details = {}) {
+    super(message);
+    this.name = 'CheckoutError';
+    this.status = status;
+    Object.assign(this, details);
+  }
+}
+
+// Razorpay orders carry a merchant-chosen receipt (max 40 chars).
+const buildReceipt = (membershipId) => `mbr_${membershipId.toString().slice(-16)}`;
+
+const serializeCheckoutOrder = ({ order, membership, plan }) => ({
+  id: order.id,
+  amount: order.amount,
+  currency: order.currency,
+  keyId: razorpay.getKeyId(),
+  planName: plan.name,
+  membershipId: membership._id.toString(),
+});
+
+const startCheckout = async ({ userId, planId }) => {
+  if (!planId || !mongoose.Types.ObjectId.isValid(planId)) {
+    throw new CheckoutError(400, 'A valid plan id is required');
+  }
+
+  // Price and currency always come from the database, never from the request body.
+  const plan = await Plan.findOne({ _id: planId, isActive: true });
+  if (!plan) throw new CheckoutError(404, 'Plan not found or inactive');
+
+  // Expiry is enforced here, server-side, before the pending slot is consulted.
+  await expireStalePendingMemberships({ userId });
+
+  // A user may hold only one unpaid purchase at a time (one_pending_per_user).
+  const existingPending = await Membership.findOne({ userId, status: 'Pending' });
+  if (existingPending) {
+    const existingPayment = await Payment.findOne({ membershipId: existingPending._id }).sort({
+      createdAt: -1,
+    });
+    // Rows from the pre-checkout legacy flow (or a half-written checkout) have no payable
+    // order. Close them so they do not keep blocking a new purchase for 30 minutes.
+    if (!existingPayment || existingPayment.status === 'Failed') {
+      await closePendingMembership(existingPending._id);
+    } else {
+      throw new CheckoutError(
+        409,
+        'You already have a pending purchase. Resume or cancel it before buying again.',
+        { membershipId: existingPending._id.toString() }
+      );
+    }
+  }
+
+  let amount;
+  try {
+    amount = razorpay.toMinorUnits(plan.price);
+  } catch (error) {
+    throw new CheckoutError(400, 'Plan price is not a valid amount');
+  }
+  if (amount <= 0) throw new CheckoutError(400, 'Plan price must be greater than zero');
+
+  // Refuse before any network call: live keys must never reach a payment gateway here.
+  if (!razorpay.isTestMode()) {
+    throw new CheckoutError(503, 'Payments are disabled: Razorpay is not configured in Test Mode');
+  }
+
+  let membership;
+  try {
+    // Stage 5 activates this row on a verified payment; dates stay null while Pending.
+    membership = await Membership.create({
+      userId,
+      planId: plan._id,
+      status: 'Pending',
+      startDate: null,
+      endDate: null,
+    });
+  } catch (error) {
+    if (error && error.code === DUPLICATE_KEY) {
+      throw new CheckoutError(409, 'You already have a pending purchase for this account');
+    }
+    throw error;
+  }
+
+  let order;
+  try {
+    order = await razorpay.getClient().orders.create({
+      amount,
+      currency: razorpay.DEFAULT_CURRENCY,
+      receipt: buildReceipt(membership._id),
+      notes: {
+        membershipId: membership._id.toString(),
+        userId: userId.toString(),
+        planId: plan._id.toString(),
+      },
+    });
+  } catch (error) {
+    // Do not leave an orphan Pending row behind when no order exists to pay for it.
+    await Membership.deleteOne({ _id: membership._id, status: 'Pending' });
+    console.error(
+      '[payments/create-order] Razorpay order failed:',
+      error?.error?.code || error?.code || 'gateway error'
+    );
+    throw new CheckoutError(502, 'The payment gateway rejected the order. Please try again.');
+  }
+
+  try {
+    await Payment.create({
+      userId,
+      membershipId: membership._id,
+      planId: plan._id,
+      // Snapshot the exact plan this order was priced from. Later admin edits must not change
+      // what this customer bought, and a later Plan deletion must not block activation.
+      planSnapshot: {
+        planId: plan._id,
+        name: plan.name,
+        durationInMonths: plan.durationInMonths,
+        amount,
+      },
+      razorpayOrderId: order.id,
+      amount,
+      currency: razorpay.DEFAULT_CURRENCY,
+      status: 'Created',
+    });
+  } catch (error) {
+    // No payment can be made for this membership without a Payment row, so release the slot.
+    await Membership.deleteOne({ _id: membership._id, status: 'Pending' });
+    if (error && error.code === DUPLICATE_KEY) {
+      throw new CheckoutError(409, 'This order has already been recorded. Please retry the purchase.');
+    }
+    throw error;
+  }
+
+  return {
+    membership,
+    plan,
+    order: serializeCheckoutOrder({ order, membership, plan }),
+  };
+};
+
+module.exports = { startCheckout, CheckoutError };

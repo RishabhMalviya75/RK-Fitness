@@ -1,13 +1,34 @@
-const mongoose = require('mongoose');
 const Membership = require('../models/Membership');
-const Plan = require('../models/Plan');
-const { remainingDays, computeMembershipWindow } = require('../utils/membershipDates');
+const {
+  remainingDays,
+  remainingDaysAcross,
+  computeMembershipWindow,
+} = require('../utils/membershipDates');
+const { startCheckout, CheckoutError } = require('../utils/startCheckout');
+const {
+  pendingExpiresAt,
+  expireStalePendingMemberships,
+} = require('../utils/pendingPurchase');
 
-const DUPLICATE_KEY = 11000;
+// Dates, not status alone, decide what a member is looking at: an early renewal is stored
+// Active with a future startDate and must never be presented as the term covering today.
+const membershipState = (membership, now = new Date()) => {
+  if (membership.status === 'Pending') return 'pending';
+  if (membership.status === 'Expired') {
+    // Closed unpaid checkouts reuse Expired with null dates (Stage 9.4); they are not terms.
+    return membership.startDate && membership.endDate ? 'expired' : 'closed';
+  }
+  if (!membership.startDate || !membership.endDate) return 'unknown';
+  if (membership.startDate > now) return 'scheduled';
+  if (membership.endDate > now) return 'current';
+  // A stale Active row can be serialized before its lazy-expiry update is visible.
+  return 'expired';
+};
 
-const serializeMembership = (membership, plan) => ({
+const serializeMembership = (membership, plan, now = new Date()) => ({
   id: membership._id.toString(),
   status: membership.status,
+  state: membershipState(membership, now),
   startDate: membership.startDate,
   endDate: membership.endDate,
   plan: plan
@@ -18,8 +39,9 @@ const serializeMembership = (membership, plan) => ({
         price: plan.price,
       }
     : null,
-  remainingDays: remainingDays(membership.endDate),
+  remainingDays: remainingDays(membership.endDate, now),
   createdAt: membership.createdAt,
+  expiresAt: membership.status === 'Pending' ? pendingExpiresAt(membership.createdAt) : null,
 });
 
 // Phase 6: activation now lives in utils/paymentConfirmation.confirmPayment, which is the
@@ -28,83 +50,128 @@ const serializeMembership = (membership, plan) => ({
 const buildVerifiedWindow = async ({ activeEndDate = null, durationInMonths }) =>
   computeMembershipWindow({ activeEndDate, durationInMonths });
 
+// The legacy Phase 5 route is kept as an alias of the payment-order flow. It therefore
+// still records a purchase, but never creates a Pending membership that has no order to pay.
 const purchaseMembership = async (req, res, next) => {
   try {
-    const { planId } = req.body;
-    if (!planId || !mongoose.Types.ObjectId.isValid(planId)) {
-      return res.status(400).json({ success: false, message: 'A valid plan id is required' });
-    }
-
-    // Price and duration always come from the database, never from the request body.
-    const plan = await Plan.findOne({ _id: planId, isActive: true });
-    if (!plan) return res.status(404).json({ success: false, message: 'Plan not found or inactive' });
-
-    const existingPending = await Membership.findOne({ userId: req.user._id, status: 'Pending' });
-    if (existingPending) {
-      return res.status(409).json({
-        success: false,
-        message: 'You already have a pending purchase. Complete or cancel it before buying again.',
-        membership: serializeMembership(existingPending, null),
-      });
-    }
-
-    // Dates stay null until a verified payment assigns them (Phase 6).
-    const membership = await Membership.create({
-      userId: req.user._id,
-      planId: plan._id,
-      status: 'Pending',
-      startDate: null,
-      endDate: null,
-    });
+    const { planId } = req.body || {};
+    const { membership, plan, order } = await startCheckout({ userId: req.user._id, planId });
 
     return res.status(201).json({
       success: true,
-      message: 'Purchase recorded. Membership activates after payment is verified.',
+      message: 'Purchase recorded. Complete the payment to activate this membership.',
       membership: serializeMembership(membership, plan),
+      order,
     });
   } catch (error) {
-    // The partial unique index is the real guard against two concurrent purchases.
-    if (error && error.code === DUPLICATE_KEY) {
-      return res.status(409).json({
+    if (error instanceof CheckoutError) {
+      return res.status(error.status).json({
         success: false,
-        message: 'You already have a pending purchase for this account',
+        message: error.message,
+        ...(error.membershipId ? { membershipId: error.membershipId } : {}),
       });
     }
     return next(error);
   }
 };
 
-// Lazy expiry: an Active row whose endDate has passed is reported as Expired.
-const expireStale = async (userId) => {
-  const now = new Date();
+// Lazy expiry: an Active term whose endDate has passed becomes Expired, and an unpaid
+// checkout past its 30-minute window stops reserving the pending slot.
+const expireStale = async (userId, now = new Date()) => {
   await Membership.updateMany(
     { userId, status: 'Active', endDate: { $lte: now } },
     { $set: { status: 'Expired' } }
   );
+  await expireStalePendingMemberships({ userId, now });
+};
+
+// Early renewal creates adjacent terms (next start === previous end). Only strict overlap is
+// invalid stored data, so an adjacent boundary is not flagged.
+const termsOverlap = (a, b) =>
+  a.startDate.getTime() < b.endDate.getTime() &&
+  b.startDate.getTime() < a.endDate.getTime();
+
+// Returns every dated Active term that shares time with another one. This is read-only: an
+// invalid overlap is surfaced for the caller rather than silently rewritten or deleted.
+const findOverlappingTerms = (terms) => {
+  const overlappingIds = new Set();
+  for (let i = 0; i < terms.length; i += 1) {
+    for (let j = i + 1; j < terms.length; j += 1) {
+      if (termsOverlap(terms[i], terms[j])) {
+        overlappingIds.add(terms[i]._id.toString());
+        overlappingIds.add(terms[j]._id.toString());
+      }
+    }
+  }
+  return terms.filter((term) => overlappingIds.has(term._id.toString()));
 };
 
 const getMyMembership = async (req, res, next) => {
   try {
-    await expireStale(req.user._id);
+    const now = new Date();
+    await expireStale(req.user._id, now);
 
-    const active = await Membership.findOne({ userId: req.user._id, status: 'Active' })
-      .sort({ endDate: -1 })
-      .populate('planId');
+    // One explicit view per state, queried by dates. `membership` stays the backward-compatible
+    // primary record for older consumers, but it can never be the future scheduled renewal.
+    const [activeTerms, pending, expired] = await Promise.all([
+      Membership.find({
+        userId: req.user._id,
+        status: 'Active',
+        startDate: { $ne: null },
+        endDate: { $gt: now },
+      })
+        .sort({ startDate: 1, endDate: -1, _id: 1 })
+        .populate('planId'),
+      Membership.findOne({ userId: req.user._id, status: 'Pending' })
+        .sort({ createdAt: -1 })
+        .populate('planId'),
+      // Genuine expired terms always have dates; closed unpaid checkouts do not.
+      Membership.findOne({
+        userId: req.user._id,
+        status: 'Expired',
+        startDate: { $ne: null },
+        endDate: { $ne: null },
+      })
+        .sort({ endDate: -1 })
+        .populate('planId'),
+    ]);
 
-    if (active) {
-      return res.status(200).json({
-        success: true,
-        membership: serializeMembership(active, active.planId),
-      });
-    }
+    // With valid data there is exactly one current term. If stored data is invalid and several
+    // Active terms cover today, select the earliest-starting (then longest) deterministically
+    // and expose every overlapping term below, so no current term is hidden by the selection.
+    const current = activeTerms.find((term) => term.startDate.getTime() <= now.getTime()) || null;
+    const scheduled = activeTerms.filter((term) => term.startDate.getTime() > now.getTime());
+    const overlapping = findOverlappingTerms(activeTerms);
 
-    const pending = await Membership.findOne({ userId: req.user._id, status: 'Pending' })
-      .sort({ createdAt: -1 })
-      .populate('planId');
+    const currentView = current ? serializeMembership(current, current.planId, now) : null;
+    const pendingView = pending ? serializeMembership(pending, pending.planId, now) : null;
+    const expiredView = expired ? serializeMembership(expired, expired.planId, now) : null;
+    const scheduledView = scheduled.map((membership) =>
+      serializeMembership(membership, membership.planId, now)
+    );
+    const overlappingView = overlapping.map((membership) =>
+      serializeMembership(membership, membership.planId, now)
+    );
+
+    // Distinct paid days from now onward across every Active term: overlapping periods are
+    // merged so a shared day is counted once. Pending checkouts are unpaid and excluded.
+    const totalRemainingDays = remainingDaysAcross(
+      activeTerms.map((term) => ({ startDate: term.startDate, endDate: term.endDate })),
+      now
+    );
 
     return res.status(200).json({
       success: true,
-      membership: pending ? serializeMembership(pending, pending.planId) : null,
+      // Backward-compatible primary record: current, else pending, else latest expired term.
+      membership: currentView || pendingView || expiredView,
+      current: currentView,
+      scheduled: scheduledView,
+      // Invalid-data visibility: Active terms that overlap another Active term, plus a flag.
+      overlapping: overlappingView,
+      hasOverlappingMemberships: overlappingView.length > 0,
+      pending: pendingView,
+      expired: expiredView,
+      totalRemainingDays,
     });
   } catch (error) {
     return next(error);
@@ -113,7 +180,8 @@ const getMyMembership = async (req, res, next) => {
 
 const getHistory = async (req, res, next) => {
   try {
-    await expireStale(req.user._id);
+    const now = new Date();
+    await expireStale(req.user._id, now);
 
     // Scoped to the authenticated user: no user id is ever read from the request.
     const memberships = await Membership.find({ userId: req.user._id })
@@ -123,7 +191,7 @@ const getHistory = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       count: memberships.length,
-      memberships: memberships.map((m) => serializeMembership(m, m.planId)),
+      memberships: memberships.map((m) => serializeMembership(m, m.planId, now)),
     });
   } catch (error) {
     return next(error);

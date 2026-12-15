@@ -1,6 +1,12 @@
 const express = require('express');
 const { protect } = require('../middleware/authMiddleware');
-const { createOrder, verifyPayment, getMyPayments } = require('../controllers/paymentController');
+const {
+  createOrder,
+  verifyPayment,
+  getMyPayments,
+  getPendingCheckout,
+  cancelPendingCheckout,
+} = require('../controllers/paymentController');
 
 const router = express.Router();
 
@@ -8,7 +14,9 @@ const router = express.Router();
 router.use(protect);
 
 router.get('/history', getMyPayments);
+router.get('/pending', getPendingCheckout);
 router.post('/create-order', createOrder);
+router.post('/cancel', cancelPendingCheckout);
 router.post('/verify', verifyPayment);
 
 module.exports = router;
