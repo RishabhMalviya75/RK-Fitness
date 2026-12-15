@@ -249,6 +249,94 @@ test('a Razorpay API failure returns 502 and leaves no orphan Pending row', asyn
   assert.equal(retry.status, 201);
 });
 
+test('a gateway rejection logs only sanitized Razorpay fields and never the keys', async (t) => {
+  const token = await signFor(uniqueEmail(t.name));
+  const keyId = process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.RAZORPAY_KEY_SECRET || 'rzp_test_secret_sentinel_value';
+  const authorization = `Basic ${keyId}:${keySecret}`;
+  const rejection = Object.assign(new Error(`SDK failure with ${keyId} and ${keySecret}`), {
+    statusCode: 400,
+    config: { headers: { Authorization: authorization } },
+    request: { headers: { authorization } },
+    error: {
+      code: 'BAD_REQUEST_ERROR',
+      description: 'The amount must be at least 100 paise',
+      reason: 'reason_marker_too_small',
+      field: 'field_marker_amount',
+      source: `source_${keySecret}`,
+      metadata: { keyId, keySecret, authorization },
+    },
+  });
+  razorpay.setClient(stubClient({ reject: rejection }));
+
+  const lines = [];
+  const originalError = console.error;
+  console.error = (...args) => {
+    lines.push(args.map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg))).join(' '));
+  };
+  let status;
+  try {
+    ({ status } = await createOrder(token, { planId: plan._id.toString() }));
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(status, 502);
+  const output = lines.join('\n');
+  assert.match(output, /BAD_REQUEST_ERROR/);
+  assert.match(output, /The amount must be at least 100 paise/);
+  assert.match(output, /reason_marker_too_small/);
+  assert.match(output, /field_marker_amount/);
+  assert.match(output, /400/);
+
+  // The key id, key secret, authorization header and non-allowlisted SDK fields must not
+  // reach the logs even when they are present on the rejected error object.
+  assert.equal(output.includes(keyId), false, 'the key id is not logged');
+  assert.equal(output.includes(keySecret), false, 'the key secret is not logged');
+  assert.equal(output.includes('Authorization'), false, 'headers are not logged');
+  assert.equal(output.includes('authorization'), false, 'headers are not logged');
+  assert.equal(output.includes('source_'), false, 'non-allowlisted fields are not logged');
+  assert.equal(output.includes('SDK failure'), false, 'the SDK error message is not logged');
+});
+
+test('gateway error log truncates long strings and drops non-string fields', async (t) => {
+  const token = await signFor(uniqueEmail(t.name));
+  const longDescription = 'D'.repeat(350);
+  const longCode = 'C'.repeat(350);
+  const rejection = {
+    // Non-integer / non-string shapes must not pass arbitrary objects into the log.
+    statusCode: 'status_marker',
+    error: {
+      code: longCode,
+      description: longDescription,
+      reason: { leaked: 'reason_object_marker' },
+      field: { leaked: 'field_object_marker' },
+    },
+  };
+  razorpay.setClient(stubClient({ reject: rejection }));
+
+  const lines = [];
+  const originalError = console.error;
+  console.error = (...args) => {
+    lines.push(args.map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg))).join(' '));
+  };
+  let status;
+  try {
+    ({ status } = await createOrder(token, { planId: plan._id.toString() }));
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(status, 502);
+  const output = lines.join('\n');
+  assert.equal(output.includes('D'.repeat(300)), true, '300 characters are kept');
+  assert.equal(output.includes('D'.repeat(301)), false, 'description is truncated to 300 chars');
+  assert.equal(output.includes('C'.repeat(301)), false, 'code is truncated to 300 chars');
+  assert.equal(output.includes('status_marker'), false, 'non-integer statusCode is dropped');
+  assert.equal(output.includes('reason_object_marker'), false, 'object reason is dropped');
+  assert.equal(output.includes('field_object_marker'), false, 'object field is dropped');
+});
+
 test('orders are refused when the key is not a Test Mode key', async (t) => {
   const token = await signFor(uniqueEmail(t.name));
   const previous = process.env.RAZORPAY_KEY_ID;

@@ -110,10 +110,18 @@ const startCheckout = async ({ userId, planId }) => {
   } catch (error) {
     // Do not leave an orphan Pending row behind when no order exists to pay for it.
     await Membership.deleteOne({ _id: membership._id, status: 'Pending' });
-    console.error(
-      '[payments/create-order] Razorpay order failed:',
-      error?.error?.code || error?.code || 'gateway error'
-    );
+    // Log only the gateway's own sanitized fields. Never the SDK error object, request
+    // options, headers, key id or secret: those must not reach the logs.
+    const gateway = (error && error.error) || {};
+    const text = (value) => (typeof value === 'string' ? value.slice(0, 300) : undefined);
+    const statusCode = error && Number.isInteger(error.statusCode) ? error.statusCode : undefined;
+    console.error('[payments/create-order] Razorpay order failed:', {
+      statusCode,
+      code: text(gateway.code) || text(error && error.code) || 'gateway error',
+      description: text(gateway.description),
+      reason: text(gateway.reason),
+      field: text(gateway.field),
+    });
     throw new CheckoutError(502, 'The payment gateway rejected the order. Please try again.');
   }
 

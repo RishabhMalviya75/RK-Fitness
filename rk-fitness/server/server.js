@@ -19,6 +19,11 @@ const { maybeSeedAdmin } = require('./utils/startupAdmin');
 dotenv.config();
 
 const app = express();
+// Render/Vercel terminate TLS at exactly one reverse proxy in front of the app. Trusting
+// that single hop makes req.ip the proxy-appended client address (a client-supplied
+// X-Forwarded-For prefix is ignored), which keeps rate limiting accurate and unspoofable.
+// `true` would trust every hop and let clients forge their IP.
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 5000;
 
 app.use(helmet());
