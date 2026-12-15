@@ -159,12 +159,28 @@ Approved: official `razorpay` SDK, a new `POST /api/payments/create-order` endpo
 ### Known issue — intermittent full-suite instability (documented, not root-caused)
 Observed in this project across repeated `npm test` runs: sometimes all files pass, sometimes a test file fails wholesale (8 then 13 tests), and one run hung past 550s. The user separately reports six consecutive 51/51 runs, which this has not reproduced or contradicted with evidence. Identified and fixed along the way: a 409 test that counted `Pending` rows globally instead of per user, racing other files. Ruled out: cross-process connection teardown (each file runs in its own process). Not ruled out: shared test database with `cleanupUsers()` deleting `test.*` users mid-run. **Update 2026-12-11 (Stage 2): a likely cause of the hangs was found.** Killed/timed-out test runs leave orphaned `node.exe` processes alive; 13 had accumulated, each holding an Atlas connection and an HTTP listener. A suite run that hung past 300s completed in 13s immediately after killing them. Before investigating a hang, check for and clear stale `node.exe` processes. Treat suite-wide green counts as provisional until this is investigated; do not chase it with repeated full-suite runs.
 
+## Phase 9: Testing, Security Audit & Bug Fixing (2026-12-15)
+- [x] 9.1 Read-only test infrastructure inventory
+- [x] 9.2 Test infrastructure stabilization: per-suite test database isolation, safer server teardown, test lifecycle corrections
+- [x] 9.3 API error handling: malformed JSON, oversized requests, correct HTTP error mapping (`tests/errorHandling.test.js`)
+- [x] 9.4 Pending checkout and purchase lifecycle corrections (`utils/pendingPurchase.js`, `utils/startCheckout.js`)
+- [x] 9.5 Membership state correctness and purchase-time `planSnapshot` duration
+- [x] 9.6 PRD coverage, E2E and responsive testing work (`tests/prdScenarios.test.js`)
+- [x] 9.7 Security and dependency remediation: Mongoose upgraded to 9.13.4, MongoDB driver 7.9.1, `npm audit --omit=dev` 0 vulnerabilities in both packages (commit `1159984`)
+- [x] Transaction reliability: `confirmPayment` now returns the committed transaction result instead of throwing a stray 409 after commit (`utils/paymentConfirmation.js`); `success` path verified by `paymentVerify` 31/31
+- [x] Distinct-purchase concurrency proof: `tests/paymentConcurrency.test.js` (1/1) — two different purchases for the same user confirmed concurrently land sequentially via the `membershipActivationVersion` write-conflict retry; fixture corrected in 9.8 to respect the `one_pending_per_user` index (one open checkout, one closed `Expired` row)
+- [x] Final regression (2026-12-15): backend 273/273 across 15 files; frontend 67/67 (vitest); production build exit 0
+- [ ] Real Razorpay webhook delivery not verified (tests stub the gateway)
+- [x] Browser E2E suite added (`client/e2e/`, `client/playwright.config.js`): Playwright 1.66.0, `npm run test:e2e`; 15 tests x 2 projects (Desktop Chrome + Pixel 7) = 29 passed, 1 skipped (mobile-only test not applicable on desktop), 2026-12-15. Covers public pages, route guards, member/admin dashboards with stubbed `/api/auth/me` + dashboard endpoints, and live `/api/plans` fetch. No real payment/checkout run.
+- [ ] `refund.processed` does not revoke an Active membership (open business question)
+- [ ] Deployment work (HTTPS, hosted env, production webhook registration) — Phase 10
+
 ## Upcoming Phases
 - [ ] Phase 2: Frontend Development (Reusable Components & Public Pages)
 - [x] Phase 4: User Authentication & Authorization (verified except browser testing; admin seeded, RBAC audited)
-- [~] Phase 5: Membership Plan Management & Core Membership APIs (code complete; DB integration tests pass 47/47)
-- [~] Phase 6: Razorpay Payment Integration (Stages 1-5 of 7 complete; see Phase 6 section below)
-- [ ] Phase 7: User Dashboard
-- [ ] Phase 8: Admin Dashboard
-- [ ] Phase 9: Testing, Security Audit & Bug Fixing
+- [x] Phase 5: Membership Plan Management & Core Membership APIs
+- [x] Phase 6: Razorpay Payment Integration (Stages 1-5 complete; real webhook delivery unverified)
+- [x] Phase 7: User Dashboard
+- [x] Phase 8: Admin Dashboard
+- [~] Phase 9: Testing, Security Audit & Bug Fixing (9.8 final regression green; browser E2E suite added 2026-12-15; real webhook delivery remains unverified)
 - [ ] Phase 10: Production Deployment

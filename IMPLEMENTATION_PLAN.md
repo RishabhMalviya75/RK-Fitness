@@ -416,10 +416,11 @@ d:\RK fitness\
 - **Expected Output:** Passing automated test suite and verified security checklist.
 - **Testing Requirements:** All 23 PRD Section 10 scenarios pass cleanly after final code edits; production build (`npm run build`) succeeds with zero warnings/errors.
 - **Completion Criteria:** Every test case in PRD Section 10 passes and no security or responsiveness defects remain.
+- **Status (2026-12-15, Mini-stage 9.8):** Backend 273/273 (15 files), frontend 67/67, production build exit 0, `npm audit --omit=dev` 0 vulnerabilities both packages. Transaction concurrency proof in `tests/paymentConcurrency.test.js`. Browser E2E suite added 2026-12-15: Playwright 1.66.0, `client/e2e/`, `npm run test:e2e`, 15 tests x 2 projects (Desktop Chrome, Pixel 7) = 29 passed / 1 skipped; covers public pages, route guards, stubbed member/admin dashboards, live `/api/plans`. Remaining: real Razorpay webhook delivery (tests stub the gateway), real payment checkout in a browser, `refund.processed` revocation policy. Phase 9 closed with these documented limitations.
 
 ---
 
-### Phase 10: Production Deployment
+### Phase 10: Production Deployment (not started)
 - **What needs to be implemented:**
   - Prepare production build scripts and environment checklists (`README.md` updated with deployment steps).
   - Configure MongoDB Atlas network access & production database user, backend host environment variables (`NODE_ENV=production`, `MONGO_URI`, `JWT_SECRET`, `CLIENT_URL`, Razorpay keys + `RAZORPAY_WEBHOOK_SECRET`), and frontend `VITE_API_URL` + `VITE_RAZORPAY_KEY_ID`.
