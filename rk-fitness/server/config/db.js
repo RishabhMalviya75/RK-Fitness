@@ -31,8 +31,12 @@ const connectDB = async (uri = process.env.MONGO_URI, options = {}) => {
   }
 
   mongoose.set('strictQuery', true);
+  // Tests run many suites against an M0 cluster whose connection ceiling is small; capping
+  // the pool at two connections per process keeps the handshake count bounded. Production
+  // and development keep the driver defaults.
+  const testOptions = process.env.NODE_ENV === 'test' ? { maxPoolSize: 2 } : {};
   const attempt = mongoose
-    .connect(uri, { serverSelectionTimeoutMS: 10000, ...options })
+    .connect(uri, { serverSelectionTimeoutMS: 10000, ...testOptions, ...options })
     .then((instance) => instance.connection)
     .catch((error) => {
       // Never cache a failure: the next request must be able to retry.

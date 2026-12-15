@@ -170,7 +170,7 @@ const activateMembership = async ({ payment, durationInMonths, session }) => {
       ],
     },
     { $set: { status: 'Active', startDate, endDate } },
-    { new: true, session: session || null, context: 'query' }
+    { returnDocument: 'after', session: session || null, context: 'query' }
   );
 
   if (!updated) {
@@ -296,7 +296,7 @@ const confirmPayment = async ({
         ],
       },
       { $set: { status: 'Captured', razorpayPaymentId, confirmedVia: provenance } },
-      { session, new: true }
+      { session, returnDocument: 'after' }
     );
 
     if (!claimed) {
@@ -432,7 +432,7 @@ const confirmDemoPayment = async ({ userId, demoOrderId }) => {
         $or: [{ demoPaymentId: { $exists: false } }, { demoPaymentId: null }],
       },
       { $set: { status: 'Captured', demoPaymentId, confirmedVia: 'demo' } },
-      { session, new: true }
+      { session, returnDocument: 'after' }
     );
 
     if (!claimed) {

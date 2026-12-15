@@ -70,7 +70,7 @@ const claimAuditRow = async ({ eventId, eventType, orderId, paymentId }) => {
         razorpayPaymentId: paymentId,
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!reclaimed) {
     // Either the first delivery created the row between our two reads, or another retry
@@ -133,7 +133,7 @@ const handleFailed = async ({ orderId, paymentId }) => {
       $or: [{ razorpayPaymentId: { $exists: false } }, { razorpayPaymentId: null }, { razorpayPaymentId: paymentId }],
     },
     { $set: { status: 'Failed', ...(paymentId ? { razorpayPaymentId: paymentId } : {}) } },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
   if (!updated) {

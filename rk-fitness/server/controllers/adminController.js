@@ -1157,7 +1157,7 @@ const updatePlan = async (req, res, next) => {
     const plan = await Plan.findByIdAndUpdate(
       req.params.id,
       { $set: validation.value },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!plan) {
       return res.status(404).json({ success: false, message: 'Plan not found' });
@@ -1201,7 +1201,7 @@ const updatePlanStatus = async (req, res, next) => {
     const plan = await Plan.findByIdAndUpdate(
       req.params.id,
       { $set: { isActive: body.isActive } },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!plan) {
       return res.status(404).json({ success: false, message: 'Plan not found' });

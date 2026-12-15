@@ -271,7 +271,7 @@ const cancelPendingCheckout = async (req, res, next) => {
         createdAt: { $gt: new Date(Date.now() - PENDING_PURCHASE_TTL_MS) },
       },
       { $set: { status: 'Expired' } },
-      { new: true }
+      { returnDocument: 'after' }
     );
 
     if (!closed) {
@@ -507,7 +507,7 @@ const failDemoCheckout = async (req, res, next) => {
           status: { $in: ['Created', 'Pending'] },
         },
         { $set: { status: 'Failed' } },
-        { new: true }
+        { returnDocument: 'after' }
       );
       if (!updated) {
         const current = await Payment.findById(payment._id);

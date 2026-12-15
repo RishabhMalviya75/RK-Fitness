@@ -45,7 +45,10 @@ const TEST_EMAIL_PATTERN = /^test\.[a-z0-9._-]+@example\.test$/;
 const { ensurePaymentIndexes } = require('../config/paymentIndexes');
 
 const connectTestDb = async () => {
-  await mongoose.connect(TEST_URI, { serverSelectionTimeoutMS: 15000 });
+  // NODE_ENV is 'test' here (set above), so db.js's test-only maxPoolSize applies to the
+  // process-wide connection; capping the pool at two connections per test process keeps the
+  // M0 handshake count low.
+  await mongoose.connect(TEST_URI, { serverSelectionTimeoutMS: 15000, maxPoolSize: 2 });
   await ensurePaymentIndexes();
   return mongoose.connection;
 };
