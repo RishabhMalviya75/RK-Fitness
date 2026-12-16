@@ -60,6 +60,59 @@ const disabledMessage = (config) => {
   return 'Payments are disabled: Razorpay is not configured in Test Mode';
 };
 
+const NETWORK_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+]);
+
+const TIMEOUT_ERROR_CODES = new Set(['ETIMEDOUT', 'ESOCKETTIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ABORT_ERR']);
+
+const classifyRazorpayError = ({ statusCode, code, description }) => {
+  if (TIMEOUT_ERROR_CODES.has(code)) return 'timeout';
+  if (NETWORK_ERROR_CODES.has(code)) return 'network';
+  if (statusCode === 401 || code === 'AUTHENTICATION_ERROR') return 'authentication';
+  if (statusCode === 403 || (typeof description === 'string' && /access denied/i.test(description))) {
+    return 'access_denied';
+  }
+  if (statusCode === 429 || code === 'RATE_LIMIT_ERROR') return 'rate_limit';
+  if (statusCode === 400 || statusCode === 422 || code === 'BAD_REQUEST_ERROR') return 'validation';
+  if (typeof statusCode === 'number' && statusCode >= 500) return 'gateway_error';
+  if (code === 'SERVER_ERROR' || code === 'GATEWAY_ERROR') return 'gateway_error';
+  return 'unknown';
+};
+
+// Extracts only allowlisted, sanitized diagnostic fields from a Razorpay SDK / HTTP / network
+// error. Never includes SDK error.message, request options, headers, key id, or key secret.
+const normalizeRazorpayError = (error) => {
+  const gateway = (error && error.error) || {};
+  const text = (value) => (typeof value === 'string' ? value.slice(0, 300) : undefined);
+
+  let statusCode;
+  for (const candidate of [error && error.statusCode, error && error.status, error && error.response && error.response.status]) {
+    if (Number.isInteger(candidate) && candidate >= 100 && candidate <= 599) {
+      statusCode = candidate;
+      break;
+    }
+  }
+
+  const code =
+    text(gateway.code) ||
+    text(error && error.code) ||
+    text(error && error.cause && error.cause.code) ||
+    'gateway error';
+  const description = text(gateway.description);
+  const reason = text(gateway.reason);
+  const field = text(gateway.field);
+  const category = classifyRazorpayError({ statusCode, code, description });
+
+  return { statusCode, category, code, description, reason, field };
+};
+
 const startCheckout = async ({ userId, planId }) => {
   if (!planId || !mongoose.Types.ObjectId.isValid(planId)) {
     throw new CheckoutError(400, 'A valid plan id is required');
@@ -177,18 +230,7 @@ const startCheckout = async ({ userId, planId }) => {
   } catch (error) {
     // Do not leave an orphan Pending row behind when no order exists to pay for it.
     await Membership.deleteOne({ _id: membership._id, status: 'Pending' });
-    // Log only the gateway's own sanitized fields. Never the SDK error object, request
-    // options, headers, key id or secret: those must not reach the logs.
-    const gateway = (error && error.error) || {};
-    const text = (value) => (typeof value === 'string' ? value.slice(0, 300) : undefined);
-    const statusCode = error && Number.isInteger(error.statusCode) ? error.statusCode : undefined;
-    console.error('[payments/create-order] Razorpay order failed:', {
-      statusCode,
-      code: text(gateway.code) || text(error && error.code) || 'gateway error',
-      description: text(gateway.description),
-      reason: text(gateway.reason),
-      field: text(gateway.field),
-    });
+    console.error('[payments/create-order] Razorpay order failed:', normalizeRazorpayError(error));
     throw new CheckoutError(502, 'The payment gateway rejected the order. Please try again.');
   }
 
@@ -223,4 +265,4 @@ const startCheckout = async ({ userId, planId }) => {
   };
 };
 
-module.exports = { startCheckout, CheckoutError };
+module.exports = { startCheckout, CheckoutError, normalizeRazorpayError };
