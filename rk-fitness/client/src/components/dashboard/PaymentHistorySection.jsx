@@ -16,6 +16,9 @@ const STATUS_VARIANT = {
   Refunded: 'neutral',
 };
 
+const isSimulatedPayment = (payment) =>
+  payment?.simulated === true || payment?.provider === 'DEMO';
+const providerLabel = (payment) => (isSimulatedPayment(payment) ? 'Demo (Simulated)' : 'Razorpay');
 const planLabel = (plan) => {
   if (!plan) return 'Plan unavailable';
   const duration = plan.durationInMonths
@@ -95,6 +98,7 @@ function PaymentHistorySection() {
         <table className="w-full min-w-[760px] border-collapse text-left">
           <caption className="sr-only">
             Your payment history, newest first. Amounts are shown in the payment currency.
+            Demo Mode entries are simulated and never represent real payments.
           </caption>
           <thead className="bg-surface-container-low border-b border-outline">
             <tr>
@@ -103,6 +107,12 @@ function PaymentHistorySection() {
                 className="px-gutter-lg py-gutter-md text-label-sm uppercase tracking-wider text-on-surface-variant"
               >
                 Payment Reference
+              </th>
+              <th
+                scope="col"
+                className="px-gutter-lg py-gutter-md text-label-sm uppercase tracking-wider text-on-surface-variant"
+              >
+                Provider
               </th>
               <th
                 scope="col"
@@ -138,8 +148,20 @@ function PaymentHistorySection() {
                   key={payment.id}
                   className="hover:bg-surface-container-high transition-colors duration-state-change"
                 >
-                  <td className="px-gutter-lg py-gutter-md font-mono text-mono-md text-on-surface tabular-nums break-all">
+                  <td
+                    className="px-gutter-lg py-gutter-md font-mono text-mono-md text-on-surface tabular-nums break-all"
+                    title={
+                      isSimulatedPayment(payment)
+                        ? 'Synthetic Demo Mode reference — no real transaction occurred.'
+                        : 'Razorpay payment reference'
+                    }
+                  >
                     {payment.reference || '—'}
+                  </td>
+                  <td className="px-gutter-lg py-gutter-md">
+                    <StatusBadge variant={isSimulatedPayment(payment) ? 'warning' : 'neutral'}>
+                      {providerLabel(payment)}
+                    </StatusBadge>
                   </td>
                   <td className="px-gutter-lg py-gutter-md font-mono text-mono-md text-on-surface-variant tabular-nums">
                     {formatDate(payment.createdAt)}
@@ -171,6 +193,12 @@ function PaymentHistorySection() {
       {payments.length >= 50 ? (
         <p className="text-label-sm text-on-surface-variant">
           Showing your latest 50 payments.
+        </p>
+      ) : null}
+      {payments.some(isSimulatedPayment) ? (
+        <p className="text-label-sm text-on-surface-variant">
+          “Demo (Simulated)” entries were produced by the Demo Mode payment provider. They use
+          synthetic references and no real money was charged.
         </p>
       ) : null}
     </div>

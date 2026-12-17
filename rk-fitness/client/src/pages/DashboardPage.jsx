@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import Navbar from '../components/common/Navbar.jsx';
+import AlertBanner from '../components/common/AlertBanner.jsx';
 import Footer from '../components/common/Footer.jsx';
 import Button from '../components/common/Button.jsx';
 import StatusBadge from '../components/common/StatusBadge.jsx';
@@ -20,7 +22,7 @@ const STATUS_VARIANT = {
 };
 
 function MembershipSummary() {
-  const [membership, setMembership] = useState(null);
+  const [overview, setOverview] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -28,7 +30,7 @@ function MembershipSummary() {
     let cancelled = false;
     getMyMembership()
       .then((data) => {
-        if (!cancelled) setMembership(data);
+        if (!cancelled) setOverview(data);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);
@@ -63,7 +65,13 @@ function MembershipSummary() {
     );
   }
 
-  if (!membership) {
+  // `membership` is the primary current/pending/expired record. A future paid renewal is
+  // listed separately: it is a real purchase, but it is not today's membership.
+  const membership = overview?.membership || null;
+  const scheduled = overview?.scheduled || [];
+  const pending = overview?.pending || null;
+
+  if (!membership && scheduled.length === 0) {
     return (
       <div className="bg-surface-container border border-outline rounded-lg p-gutter-xl">
         <p className="text-label-sm uppercase tracking-widest text-primary">No Membership</p>
@@ -79,74 +87,132 @@ function MembershipSummary() {
     );
   }
 
-  const isPending = membership.status === 'Pending';
-  const isActive = membership.status === 'Active';
+  const isPending = membership?.status === 'Pending';
+  const isActive = membership?.status === 'Active';
 
   return (
-    <div className="bg-surface-container border border-outline rounded-lg p-gutter-xl flex flex-col gap-gutter-lg">
-      <div className="flex items-center justify-between gap-gutter-sm">
-        <h2 className="font-headline text-headline-md uppercase text-on-surface">
-          {membership.plan?.name || 'Membership'}
-        </h2>
-        <StatusBadge variant={STATUS_VARIANT[membership.status] || 'muted'}>
-          {membership.status}
-        </StatusBadge>
-      </div>
+    <div className="flex flex-col gap-gutter-lg">
+      {membership ? (
+        <div className="bg-surface-container border border-outline rounded-lg p-gutter-xl flex flex-col gap-gutter-lg">
+          <div className="flex items-center justify-between gap-gutter-sm">
+            <h2 className="font-headline text-headline-md uppercase text-on-surface">
+              {membership.plan?.name || 'Membership'}
+            </h2>
+            <StatusBadge variant={STATUS_VARIANT[membership.status] || 'muted'}>
+              {membership.status}
+            </StatusBadge>
+          </div>
 
-      {isPending ? (
-        <p className="text-body-md text-on-surface-variant">
-          Your purchase is recorded and awaiting payment. Your membership starts once payment is
-          verified.
-        </p>
-      ) : (
-        <dl className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md border-t border-outline pt-gutter-md">
-          <div>
-            <dt className="text-label-sm uppercase tracking-widest text-on-surface-variant">
-              Start Date
-            </dt>
-            <dd className="font-mono text-mono-lg text-on-surface tabular-nums">
-              {formatDate(membership.startDate)}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-label-sm uppercase tracking-widest text-on-surface-variant">
-              Expiry Date
-            </dt>
-            <dd className="font-mono text-mono-lg text-on-surface tabular-nums">
-              {formatDate(membership.endDate)}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-label-sm uppercase tracking-widest text-on-surface-variant">
-              Days Remaining
-            </dt>
-            <dd className="font-mono text-mono-lg text-on-surface tabular-nums">
-              {isActive ? membership.remainingDays : 0}
-            </dd>
-          </div>
-        </dl>
-      )}
+          {isPending ? (
+            <p className="text-body-md text-on-surface-variant">
+              Your purchase is recorded and awaiting payment. Your membership starts once payment is
+              verified.
+            </p>
+          ) : (
+            <dl className="grid grid-cols-1 sm:grid-cols-3 gap-gutter-md border-t border-outline pt-gutter-md">
+              <div>
+                <dt className="text-label-sm uppercase tracking-widest text-on-surface-variant">
+                  Start Date
+                </dt>
+                <dd className="font-mono text-mono-lg text-on-surface tabular-nums">
+                  {formatDate(membership.startDate)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-label-sm uppercase tracking-widest text-on-surface-variant">
+                  Expiry Date
+                </dt>
+                <dd className="font-mono text-mono-lg text-on-surface tabular-nums">
+                  {formatDate(membership.endDate)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-label-sm uppercase tracking-widest text-on-surface-variant">
+                  Days Remaining
+                </dt>
+                <dd className="font-mono text-mono-lg text-on-surface tabular-nums">
+                  {isActive ? membership.remainingDays : 0}
+                </dd>
+              </div>
+            </dl>
+          )}
 
-      {isPending ? (
-        <div>
-          <Button to="/plans" variant="card">
-            Browse Plans
-          </Button>
+          {pending && pending.id !== membership.id ? (
+            <div className="border-t border-outline pt-gutter-md">
+              <p className="text-body-md text-on-surface-variant">
+                You also have an unpaid renewal checkout awaiting payment.
+              </p>
+              <div className="pt-gutter-sm">
+                <Button to="/plans" variant="card" size="sm">
+                  Review Pending Purchase
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {isPending ? (
+            <div>
+              <Button to="/plans" variant="card">
+                Browse Plans
+              </Button>
+            </div>
+          ) : (
+            <div>
+              <Button to="/plans" variant="primary">
+                Renew Membership
+              </Button>
+            </div>
+          )}
         </div>
-      ) : (
-        <div>
-          <Button to="/plans" variant="primary">
-            Renew Membership
-          </Button>
+      ) : null}
+
+      {scheduled.length > 0 ? (
+        <div className="bg-surface-container border border-outline rounded-lg p-gutter-xl flex flex-col gap-gutter-md">
+          <div className="flex items-center justify-between gap-gutter-sm">
+            <h3 className="font-headline text-headline-sm uppercase text-on-surface">
+              {scheduled.length === 1 ? 'Scheduled Renewal' : 'Scheduled Renewals'}
+            </h3>
+            <StatusBadge variant="primary">Scheduled</StatusBadge>
+          </div>
+          <ul className="flex flex-col gap-gutter-sm border-t border-outline pt-gutter-md">
+            {scheduled.map((renewal) => (
+              <li
+                key={renewal.id}
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-gutter-xs"
+              >
+                <span className="text-body-md text-on-surface">
+                  {renewal.plan?.name || 'Membership'}
+                </span>
+                <span className="font-mono text-mono-md text-on-surface-variant tabular-nums flex flex-wrap gap-x-gutter-xs">
+                  <span>{formatDate(renewal.startDate)}</span>
+                  <span aria-hidden="true">–</span>
+                  <span>{formatDate(renewal.endDate)}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-body-sm text-on-surface-variant">
+            Starts after your current term ends. It does not change today&apos;s membership.
+          </p>
+          {!membership ? (
+            <div>
+              <Button to="/plans" variant="primary">
+                Renew Membership
+              </Button>
+            </div>
+          ) : null}
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
 
 function DashboardPage() {
   const { user, refreshUser } = useAuth();
+  const location = useLocation();
   const [profile, setProfile] = useState(user);
+  const [routeNoticeDismissed, setRouteNoticeDismissed] = useState(false);
+  const routeNotice = typeof location.state?.notice === 'string' ? location.state.notice : '';
 
   useEffect(() => {
     setProfile(user);
@@ -171,6 +237,13 @@ function DashboardPage() {
       <Navbar />
       <main className="flex-1 py-section">
         <div className="max-w-5xl mx-auto px-gutter-md md:px-page-margin flex flex-col gap-gutter-xl">
+          {routeNotice && !routeNoticeDismissed ? (
+            <AlertBanner
+              variant="info"
+              message={routeNotice}
+              onClose={() => setRouteNoticeDismissed(true)}
+            />
+          ) : null}
           <div className="flex flex-col gap-gutter-sm">
             <span className="text-label-sm uppercase tracking-widest text-primary">
               Member Portal

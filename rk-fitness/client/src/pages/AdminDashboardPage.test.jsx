@@ -1,8 +1,8 @@
 // Stage 7.3.2 + 7.3.3 Admin Dashboard tests. Services are mocked; no network or DB is used.
 import { beforeEach, describe, expect, test, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 const getAdminDashboard = vi.fn();
 const getAdminUsers = vi.fn();
@@ -99,6 +99,16 @@ const DASHBOARD_FIXTURE = {
   ],
 };
 
+function MemberDashboardScreen() {
+  const location = useLocation();
+  return (
+    <>
+      <div>Member Dashboard Screen</div>
+      {location.state?.notice ? <p>{location.state.notice}</p> : null}
+    </>
+  );
+}
+
 function renderAdmin(initialEntry = '/admin') {
   return render(
     <MemoryRouter initialEntries={[initialEntry]}>
@@ -112,7 +122,7 @@ function renderAdmin(initialEntry = '/admin') {
           }
         />
         <Route path="/admin/login" element={<div>Admin Login Screen</div>} />
-        <Route path="/dashboard" element={<div>Member Dashboard Screen</div>} />
+        <Route path="/dashboard" element={<MemberDashboardScreen />} />
       </Routes>
     </MemoryRouter>
   );
@@ -149,10 +159,11 @@ describe('Authentication and RBAC', () => {
     expect(screen.getByText('Admin Login Screen')).toBeTruthy();
   });
 
-  test('non-admin user is redirected from /admin to /dashboard', () => {
+  test('non-admin user is redirected from /admin to /dashboard with an access notice', () => {
     currentUser = MEMBER_USER;
     renderAdmin('/admin');
     expect(screen.getByText('Member Dashboard Screen')).toBeTruthy();
+    expect(screen.getByText('Admin access is required for that page.')).toBeTruthy();
   });
 
   test('admin logout clears session and navigates to /admin/login', async () => {
@@ -202,6 +213,61 @@ describe('Dashboard Overview', () => {
     expect(screen.getByText('Jul 2026 – Dec 2026 (UTC)')).toBeTruthy();
     expect(screen.getAllByText('Devika Sharma').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('₹8,999')).toBeTruthy();
+  });
+
+  test('separates simulated Demo metrics from Razorpay and labels recent transactions', async () => {
+    getAdminDashboard.mockResolvedValueOnce({
+      ...DASHBOARD_FIXTURE,
+      metrics: {
+        ...DASHBOARD_FIXTURE.metrics,
+        capturedPayments: 35,
+        grossCapturedRevenue: 1482500,
+        simulatedCapturedPayments: 5,
+        simulatedGrossCapturedRevenue: 250000,
+      },
+      recentTransactions: [
+        {
+          id: 'tx-demo',
+          memberName: 'Demo Member',
+          planName: 'Monthly',
+          amount: 50000,
+          currency: 'INR',
+          status: 'Captured',
+          reference: 'demo_pay_abc123',
+          provider: 'DEMO',
+          simulated: true,
+          createdAt: '2026-12-11T00:00:00.000Z',
+        },
+        {
+          id: 'tx-razorpay',
+          memberName: 'Razorpay Member',
+          planName: 'Yearly',
+          amount: 899900,
+          currency: 'INR',
+          status: 'Captured',
+          reference: 'pay_test_abc123',
+          provider: 'RAZORPAY',
+          simulated: false,
+          createdAt: '2026-12-10T00:00:00.000Z',
+        },
+      ],
+    });
+
+    renderAdmin('/admin');
+    const breakdown = await screen.findByRole('region', {
+      name: 'Payment Provider Breakdown',
+    });
+    expect(within(breakdown).getByText('Razorpay Non-Simulated Captured')).toBeTruthy();
+    expect(within(breakdown).getByText('Simulated Demo Captured')).toBeTruthy();
+    expect(within(breakdown).getByText('30')).toBeTruthy();
+    expect(within(breakdown).getAllByText('5').length).toBeGreaterThanOrEqual(1);
+    expect(within(breakdown).getByText('₹12,325')).toBeTruthy();
+    expect(within(breakdown).getByText('₹2,500')).toBeTruthy();
+    expect(within(breakdown).getByText(/never represent real money/i)).toBeTruthy();
+
+    expect(screen.getByText('Demo (Simulated)')).toBeTruthy();
+    expect(screen.getByText('Razorpay')).toBeTruthy();
+    expect(screen.getByText(/demo_pay_abc123/)).toBeTruthy();
   });
 
   test('renders empty chart states when trend and distribution are zero/empty', async () => {
@@ -424,6 +490,50 @@ describe('Payments Management', () => {
     );
   });
 
+  test('labels Demo and Razorpay rows in the payments table', async () => {
+    const user = userEvent.setup();
+    getAdminPayments.mockResolvedValue({
+      success: true,
+      payments: [
+        {
+          id: 'pay-demo',
+          member: { id: 'u-demo', name: 'Demo Member', email: 'demo@example.test' },
+          plan: { id: 'p-demo', name: 'Monthly', durationInMonths: 1 },
+          membershipId: 'm-demo',
+          amount: 99900,
+          currency: 'INR',
+          status: 'Captured',
+          reference: 'demo_pay_abc123',
+          provider: 'DEMO',
+          simulated: true,
+          createdAt: '2026-12-05T00:00:00.000Z',
+        },
+        {
+          id: 'pay-razorpay',
+          member: { id: 'u-razor', name: 'Razorpay Member', email: 'razor@example.test' },
+          plan: { id: 'p-razor', name: 'Yearly', durationInMonths: 12 },
+          membershipId: 'm-razor',
+          amount: 899900,
+          currency: 'INR',
+          status: 'Captured',
+          reference: 'pay_test_abc123',
+          provider: 'RAZORPAY',
+          simulated: false,
+          createdAt: '2026-12-04T00:00:00.000Z',
+        },
+      ],
+      pagination: { page: 1, limit: 20, total: 2, totalPages: 1 },
+    });
+
+    renderAdmin('/admin');
+    await user.click(screen.getByRole('button', { name: /payments/i }));
+
+    expect(await screen.findByText('demo_pay_abc123')).toBeTruthy();
+    expect(screen.getByText('pay_test_abc123')).toBeTruthy();
+    expect(screen.getByText('Demo (Simulated)')).toBeTruthy();
+    expect(screen.getByText('Razorpay')).toBeTruthy();
+  });
+
   test('renders payment API errors with a retry action', async () => {
     const user = userEvent.setup();
     getAdminPayments.mockRejectedValueOnce(new Error('Payments unavailable'));
@@ -439,6 +549,35 @@ describe('Payments Management', () => {
 
     await user.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText('No payments found')).toBeTruthy();
+  });
+
+  test('an invalid date range keeps its validation error when older requests settle later', async () => {
+    const user = userEvent.setup();
+    const pendingRejects = [];
+    renderAdmin('/admin');
+    await user.click(screen.getByRole('button', { name: /payments/i }));
+    expect(await screen.findByText('No payments found')).toBeTruthy();
+
+    getAdminPayments.mockImplementation(
+      () =>
+        new Promise((resolve, reject) => {
+          pendingRejects.push(reject);
+        })
+    );
+
+    await user.type(screen.getByLabelText('From (UTC)'), '2026-12-01');
+    expect(await screen.findByText('Loading payment records...')).toBeTruthy();
+    expect(pendingRejects.length).toBeGreaterThan(0);
+
+    await user.type(screen.getByLabelText('To (UTC)'), '2026-11-01');
+    expect(await screen.findByText('Start date cannot be later than end date.')).toBeTruthy();
+
+    await act(async () => {
+      pendingRejects.forEach((reject) => reject(new Error('Stale payments request failed')));
+    });
+
+    expect(screen.getByText('Start date cannot be later than end date.')).toBeTruthy();
+    expect(screen.queryByText('Stale payments request failed')).toBeNull();
   });
 });
 

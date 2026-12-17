@@ -46,16 +46,28 @@ test('Membership: date rules for Pending vs Active', async () => {
   }).validate();
 });
 
-test('Indexes: unique email, unique plan name, partial unique razorpayPaymentId', () => {
+test('Indexes: unique email, unique plan name, provider-aware partial unique payment indexes', () => {
   assert.ok(hasUnique(User, 'email'));
   assert.ok(hasUnique(Plan, 'name'));
-  assert.ok(hasUnique(Payment, 'razorpayOrderId'));
+  const order = rawIndexes(Payment).find(
+    ([k, o]) => k.razorpayOrderId === 1 && o.unique === true
+  );
+  assert.ok(order, 'razorpayOrderId must have a unique index');
+  assert.equal(order[1].name, 'razorpayOrderId_partial_unique');
+  assert.equal(order[1].partialFilterExpression.razorpayOrderId.$type, 'string');
   const partial = rawIndexes(Payment).find(
     ([k, o]) => k.razorpayPaymentId === 1 && o.unique === true
   );
   assert.ok(partial, 'razorpayPaymentId must have a unique index');
   assert.equal(partial[1].partialFilterExpression.razorpayPaymentId.$type, 'string');
   assert.equal(Payment.schema.path('razorpayPaymentId').defaultValue, undefined, 'must default to undefined, not null');
+  assert.equal(Payment.schema.path('demoOrderId').defaultValue, undefined, 'must default to undefined, not null');
+  assert.equal(Payment.schema.path('demoPaymentId').defaultValue, undefined, 'must default to undefined, not null');
+  for (const field of ['demoOrderId', 'demoPaymentId']) {
+    const demo = rawIndexes(Payment).find(([k, o]) => k[field] === 1 && o.unique === true);
+    assert.ok(demo, `${field} must have a partial unique index`);
+    assert.equal(demo[1].partialFilterExpression[field].$type, 'string');
+  }
   assert.ok(rawIndexes(Membership).some(([k]) => k.userId === 1 && k.status === 1 && k.endDate === -1));
 });
 

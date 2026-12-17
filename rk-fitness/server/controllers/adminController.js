@@ -5,6 +5,21 @@ const Membership = require('../models/Membership');
 const Payment = require('../models/Payment');
 const Plan = require('../models/Plan');
 
+// Legacy Payment rows without a provider field are Razorpay rows.
+const paymentProviderOf = (payment) =>
+  payment && payment.provider === 'DEMO' ? 'DEMO' : 'RAZORPAY';
+const isSimulatedPayment = (payment) =>
+  paymentProviderOf(payment) === 'DEMO' || Boolean(payment && payment.simulated === true);
+const paymentReference = (payment) => {
+  if (!payment) return null;
+  return isSimulatedPayment(payment)
+    ? payment.demoPaymentId || null
+    : payment.razorpayPaymentId || null;
+};
+const SIMULATED_PAYMENT_MATCH = {
+  $or: [{ provider: 'DEMO' }, { simulated: true }],
+};
+
 const MONTH_NAMES = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
@@ -406,6 +421,8 @@ const getDashboard = async (req, res, next) => {
       expiredMemberships,
       capturedPayments,
       revenueResult,
+      simulatedCapturedPayments,
+      simulatedRevenueResult,
       revenueGroups,
       planDistributionResult,
       recentUsers,
@@ -423,6 +440,13 @@ const getDashboard = async (req, res, next) => {
       Payment.countDocuments({ status: 'Captured' }),
       Payment.aggregate([
         { $match: { status: 'Captured' } },
+        { $group: { _id: null, total: { $sum: '$amount' } } },
+      ]),
+      // Simulated Demo records are counted separately as well, so real and simulated
+      // revenue can never be conflated in the admin totals.
+      Payment.countDocuments({ status: 'Captured', ...SIMULATED_PAYMENT_MATCH }),
+      Payment.aggregate([
+        { $match: { status: 'Captured', ...SIMULATED_PAYMENT_MATCH } },
         { $group: { _id: null, total: { $sum: '$amount' } } },
       ]),
       Payment.aggregate([
@@ -472,7 +496,9 @@ const getDashboard = async (req, res, next) => {
       Payment.find({})
         .sort({ createdAt: -1, _id: -1 })
         .limit(5)
-        .select('_id userId planId amount currency status razorpayPaymentId createdAt')
+        .select(
+          '_id userId planId amount currency status razorpayPaymentId demoPaymentId provider simulated createdAt'
+        )
         .lean(),
     ]);
 
@@ -569,17 +595,23 @@ const getDashboard = async (req, res, next) => {
         : null,
     }));
 
-    const recentTransactions = recentPayments.map((payment) => ({
-      id: payment._id.toString(),
-      memberName: transactionUserNames.get(payment.userId.toString()) || 'Member unavailable',
-      planName: transactionPlanNames.get(payment.planId.toString()) || 'Plan unavailable',
-      amount: payment.amount,
-      currency: payment.currency,
-      status: payment.status,
-      // The member-facing reference is the payment id, never the gateway order id.
-      reference: payment.razorpayPaymentId || null,
-      createdAt: payment.createdAt,
-    }));
+    const recentTransactions = recentPayments.map((payment) => {
+      const provider = paymentProviderOf(payment);
+      const simulated = isSimulatedPayment(payment);
+      return {
+        id: payment._id.toString(),
+        memberName: transactionUserNames.get(payment.userId.toString()) || 'Member unavailable',
+        planName: transactionPlanNames.get(payment.planId.toString()) || 'Plan unavailable',
+        amount: payment.amount,
+        currency: payment.currency,
+        status: payment.status,
+        // The member-facing reference is the provider payment id, never the order id.
+        reference: paymentReference(payment),
+        provider,
+        simulated,
+        createdAt: payment.createdAt,
+      };
+    });
 
     return res.status(200).json({
       success: true,
@@ -591,6 +623,9 @@ const getDashboard = async (req, res, next) => {
         capturedPayments,
         // Amounts stay in paise; the client formats them for display.
         grossCapturedRevenue: revenueResult[0]?.total || 0,
+        // Simulated Demo rows are a clearly labelled subset of the totals above.
+        simulatedCapturedPayments,
+        simulatedGrossCapturedRevenue: simulatedRevenueResult[0]?.total || 0,
         currency: 'INR',
       },
       revenueTrend,
@@ -952,7 +987,10 @@ const listPayments = async (req, res, next) => {
         .select('_id')
         .lean();
 
-      const searchConditions = [{ razorpayPaymentId: memberPattern }];
+      const searchConditions = [
+        { razorpayPaymentId: memberPattern },
+        { demoPaymentId: memberPattern },
+      ];
       if (matchingUsers.length > 0) {
         searchConditions.push({ userId: { $in: matchingUsers.map((user) => user._id) } });
       }
@@ -984,7 +1022,10 @@ const listPayments = async (req, res, next) => {
                 amount: 1,
                 currency: 1,
                 status: 1,
-                reference: { $ifNull: ['$razorpayPaymentId', null] },
+                razorpayPaymentId: 1,
+                demoPaymentId: 1,
+                provider: { $ifNull: ['$provider', 'RAZORPAY'] },
+                simulated: { $ifNull: ['$simulated', false] },
                 createdAt: 1,
               },
             },
@@ -1029,6 +1070,8 @@ const listPayments = async (req, res, next) => {
     const payments = pagePayments.map((payment) => {
       const member = payment.userId ? memberById.get(payment.userId.toString()) : null;
       const plan = payment.planId ? planById.get(payment.planId.toString()) : null;
+      const provider = paymentProviderOf(payment);
+      const simulated = isSimulatedPayment(payment);
       return {
         id: payment.id,
         member: member
@@ -1041,7 +1084,9 @@ const listPayments = async (req, res, next) => {
         amount: payment.amount,
         currency: payment.currency,
         status: payment.status,
-        reference: payment.reference,
+        reference: paymentReference(payment),
+        provider,
+        simulated,
         createdAt: payment.createdAt,
       };
     });
@@ -1112,7 +1157,7 @@ const updatePlan = async (req, res, next) => {
     const plan = await Plan.findByIdAndUpdate(
       req.params.id,
       { $set: validation.value },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!plan) {
       return res.status(404).json({ success: false, message: 'Plan not found' });
@@ -1156,7 +1201,7 @@ const updatePlanStatus = async (req, res, next) => {
     const plan = await Plan.findByIdAndUpdate(
       req.params.id,
       { $set: { isActive: body.isActive } },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!plan) {
       return res.status(404).json({ success: false, message: 'Plan not found' });

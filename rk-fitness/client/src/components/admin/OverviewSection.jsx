@@ -53,6 +53,25 @@ function OverviewSection() {
   const currency = metrics.currency || 'INR';
   const recentRegistrations = data?.recentRegistrations || [];
   const recentTransactions = data?.recentTransactions || [];
+  const hasProviderBreakdown =
+    Object.prototype.hasOwnProperty.call(metrics, 'simulatedCapturedPayments') ||
+    Object.prototype.hasOwnProperty.call(metrics, 'simulatedGrossCapturedRevenue');
+  const capturedPayments = metrics.capturedPayments ?? 0;
+  const grossCapturedRevenue = metrics.grossCapturedRevenue ?? 0;
+  const simulatedCapturedPayments = hasProviderBreakdown
+    ? metrics.simulatedCapturedPayments ?? 0
+    : 0;
+  const simulatedGrossCapturedRevenue = hasProviderBreakdown
+    ? metrics.simulatedGrossCapturedRevenue ?? 0
+    : 0;
+  const nonSimulatedCapturedPayments = Math.max(
+    capturedPayments - simulatedCapturedPayments,
+    0
+  );
+  const nonSimulatedGrossCapturedRevenue = Math.max(
+    grossCapturedRevenue - simulatedGrossCapturedRevenue,
+    0
+  );
 
   return (
     <div className="flex flex-col gap-gutter-xl">
@@ -86,18 +105,72 @@ function OverviewSection() {
         />
         <StatCard
           label="Captured Payments"
-          value={metrics.capturedPayments ?? 0}
+          value={capturedPayments}
           icon="receipt_long"
-          helper="Verified successful payments"
+          helper={
+            hasProviderBreakdown
+              ? 'Verified payments; includes simulated Demo subset'
+              : 'Verified successful payments'
+          }
         />
         <StatCard
           label="Gross Captured Revenue"
-          value={formatPaymentAmount(metrics.grossCapturedRevenue ?? 0, currency)}
+          value={formatPaymentAmount(grossCapturedRevenue, currency)}
           icon="currency_rupee"
           accent="primary"
-          helper="Sum of Captured payments"
+          helper={
+            hasProviderBreakdown
+              ? 'Captured sum; includes simulated Demo subset'
+              : 'Sum of Captured payments'
+          }
         />
       </section>
+
+      {hasProviderBreakdown ? (
+        <section
+          aria-label="Payment Provider Breakdown"
+          className="bg-surface-container border border-primary rounded-lg p-gutter-lg flex flex-col gap-gutter-md"
+        >
+          <div>
+            <p className="text-label-sm uppercase tracking-widest text-primary">
+              Payment Provider Breakdown
+            </p>
+            <p className="text-body-md text-on-surface-variant pt-gutter-xs">
+              Main captured totals above include both providers. This split reconciles those same
+              Captured records: Demo Mode rows are simulated and never represent real money.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-gutter-md">
+            <StatCard
+              label="Razorpay Non-Simulated Captured"
+              value={nonSimulatedCapturedPayments}
+              icon="credit_card"
+              helper="Part of Captured Payments"
+            />
+            <StatCard
+              label="Simulated Demo Captured"
+              value={simulatedCapturedPayments}
+              icon="science"
+              accent="warning"
+              helper="Part of Captured Payments; no real money"
+            />
+            <StatCard
+              label="Razorpay Non-Simulated Revenue"
+              value={formatPaymentAmount(nonSimulatedGrossCapturedRevenue, currency)}
+              icon="payments"
+              accent="primary"
+              helper="Part of Gross Captured Revenue"
+            />
+            <StatCard
+              label="Simulated Demo Revenue"
+              value={formatPaymentAmount(simulatedGrossCapturedRevenue, currency)}
+              icon="science"
+              accent="warning"
+              helper="Part of Gross Captured Revenue; simulated only"
+            />
+          </div>
+        </section>
+      ) : null}
 
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-stretch">
         <RevenueChart revenueTrend={data?.revenueTrend} currency={currency} />
@@ -149,21 +222,30 @@ function OverviewSection() {
             </p>
           ) : (
             <div className="divide-y divide-outline">
-              {recentTransactions.map((tx) => (
-                <div key={tx.id} className="py-3 flex items-center justify-between gap-gutter-sm">
-                  <div className="min-w-0">
-                    <p className="text-title-md text-on-surface truncate">
-                      {tx.memberName || 'Member unavailable'}
-                    </p>
-                    <p className="font-mono text-label-sm text-on-surface-variant tabular-nums truncate">
-                      {tx.planName || 'Plan unavailable'} · {tx.status} · {tx.reference || 'No reference'}
-                    </p>
+              {recentTransactions.map((tx) => {
+                const simulated = tx.simulated === true || tx.provider === 'DEMO';
+                return (
+                  <div key={tx.id} className="py-3 flex items-center justify-between gap-gutter-sm">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-gutter-xs">
+                        <p className="text-title-md text-on-surface truncate">
+                          {tx.memberName || 'Member unavailable'}
+                        </p>
+                        <StatusBadge variant={simulated ? 'warning' : 'neutral'}>
+                          {simulated ? 'Demo (Simulated)' : 'Razorpay'}
+                        </StatusBadge>
+                      </div>
+                      <p className="font-mono text-label-sm text-on-surface-variant tabular-nums truncate">
+                        {tx.planName || 'Plan unavailable'} · {tx.status} ·{' '}
+                        {tx.reference || 'No reference'}
+                      </p>
+                    </div>
+                    <span className="font-mono text-mono-md text-primary tabular-nums shrink-0">
+                      {formatPaymentAmount(tx.amount, tx.currency)}
+                    </span>
                   </div>
-                  <span className="font-mono text-mono-md text-primary tabular-nums shrink-0">
-                    {formatPaymentAmount(tx.amount, tx.currency)}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </article>

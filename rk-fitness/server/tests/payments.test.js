@@ -106,8 +106,9 @@ test.after(async () => {
 });
 
 test.beforeEach(() => {
-  // Every handler call checks isTestMode() before touching the client.
+  process.env.PAYMENT_PROVIDER = 'razorpay';
   process.env.RAZORPAY_KEY_ID = 'rzp_test_stub0000000000001';
+  process.env.RAZORPAY_KEY_SECRET = 'payments-test-key-secret-not-real';
   razorpay.setClient(stubClient());
 });
 
@@ -165,11 +166,40 @@ test('a successful order uses the DB price in paise and persists Payment + Pendi
   assert.equal(payment.userId.toString(), user._id.toString());
   assert.equal(payment.membershipId.toString(), body.order.membershipId);
   assert.equal(payment.planId.toString(), plan._id.toString());
+  assert.equal(payment.planSnapshot.planId.toString(), plan._id.toString());
+  assert.equal(payment.planSnapshot.name, `${TEST_PLAN_PREFIX}Monthly`);
+  assert.equal(payment.planSnapshot.durationInMonths, 1, 'duration is fixed when the order is created');
+  assert.equal(payment.planSnapshot.amount, 99900, 'snapshot amount is the same paise amount');
 
   const membership = await Membership.findById(body.order.membershipId);
   assert.equal(membership.status, 'Pending');
   assert.equal(membership.startDate, null);
   assert.equal(membership.endDate, null);
+});
+
+test('the purchase snapshot is fixed at order time even if the plan is edited afterwards', async (t) => {
+  const snapPlan = await Plan.create({
+    name: `${TEST_PLAN_PREFIX}Snapshot Six`,
+    durationInMonths: 6,
+    price: 4999,
+    description: 'Snapshot plan',
+  });
+  const token = await signFor(uniqueEmail(t.name));
+
+  const { status, body } = await createOrder(token, { planId: snapPlan._id.toString() });
+  assert.equal(status, 201);
+  assert.equal(body.order.amount, 499900);
+
+  await Plan.updateOne(
+    { _id: snapPlan._id },
+    { $set: { name: `${TEST_PLAN_PREFIX}Renamed`, durationInMonths: 12, price: 1 } }
+  );
+
+  const payment = await Payment.findOne({ razorpayOrderId: body.order.id });
+  assert.equal(payment.planSnapshot.name, `${TEST_PLAN_PREFIX}Snapshot Six`);
+  assert.equal(payment.planSnapshot.durationInMonths, 6, 'a later edit does not rewrite history');
+  assert.equal(payment.planSnapshot.amount, 499900, 'the paid amount and snapshot agree');
+  assert.equal(payment.amount, 499900);
 });
 
 test('a second create-order while one is pending is rejected with 409', async (t) => {
@@ -218,6 +248,94 @@ test('a Razorpay API failure returns 502 and leaves no orphan Pending row', asyn
   razorpay.setClient(stubClient());
   const retry = await createOrder(token, { planId: plan._id.toString() });
   assert.equal(retry.status, 201);
+});
+
+test('a gateway rejection logs only sanitized Razorpay fields and never the keys', async (t) => {
+  const token = await signFor(uniqueEmail(t.name));
+  const keyId = process.env.RAZORPAY_KEY_ID;
+  const keySecret = process.env.RAZORPAY_KEY_SECRET || 'rzp_test_secret_sentinel_value';
+  const authorization = `Basic ${keyId}:${keySecret}`;
+  const rejection = Object.assign(new Error(`SDK failure with ${keyId} and ${keySecret}`), {
+    statusCode: 400,
+    config: { headers: { Authorization: authorization } },
+    request: { headers: { authorization } },
+    error: {
+      code: 'BAD_REQUEST_ERROR',
+      description: 'The amount must be at least 100 paise',
+      reason: 'reason_marker_too_small',
+      field: 'field_marker_amount',
+      source: `source_${keySecret}`,
+      metadata: { keyId, keySecret, authorization },
+    },
+  });
+  razorpay.setClient(stubClient({ reject: rejection }));
+
+  const lines = [];
+  const originalError = console.error;
+  console.error = (...args) => {
+    lines.push(args.map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg))).join(' '));
+  };
+  let status;
+  try {
+    ({ status } = await createOrder(token, { planId: plan._id.toString() }));
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(status, 502);
+  const output = lines.join('\n');
+  assert.match(output, /BAD_REQUEST_ERROR/);
+  assert.match(output, /The amount must be at least 100 paise/);
+  assert.match(output, /reason_marker_too_small/);
+  assert.match(output, /field_marker_amount/);
+  assert.match(output, /400/);
+
+  // The key id, key secret, authorization header and non-allowlisted SDK fields must not
+  // reach the logs even when they are present on the rejected error object.
+  assert.equal(output.includes(keyId), false, 'the key id is not logged');
+  assert.equal(output.includes(keySecret), false, 'the key secret is not logged');
+  assert.equal(output.includes('Authorization'), false, 'headers are not logged');
+  assert.equal(output.includes('authorization'), false, 'headers are not logged');
+  assert.equal(output.includes('source_'), false, 'non-allowlisted fields are not logged');
+  assert.equal(output.includes('SDK failure'), false, 'the SDK error message is not logged');
+});
+
+test('gateway error log truncates long strings and drops non-string fields', async (t) => {
+  const token = await signFor(uniqueEmail(t.name));
+  const longDescription = 'D'.repeat(350);
+  const longCode = 'C'.repeat(350);
+  const rejection = {
+    // Non-integer / non-string shapes must not pass arbitrary objects into the log.
+    statusCode: 'status_marker',
+    error: {
+      code: longCode,
+      description: longDescription,
+      reason: { leaked: 'reason_object_marker' },
+      field: { leaked: 'field_object_marker' },
+    },
+  };
+  razorpay.setClient(stubClient({ reject: rejection }));
+
+  const lines = [];
+  const originalError = console.error;
+  console.error = (...args) => {
+    lines.push(args.map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(arg))).join(' '));
+  };
+  let status;
+  try {
+    ({ status } = await createOrder(token, { planId: plan._id.toString() }));
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(status, 502);
+  const output = lines.join('\n');
+  assert.equal(output.includes('D'.repeat(300)), true, '300 characters are kept');
+  assert.equal(output.includes('D'.repeat(301)), false, 'description is truncated to 300 chars');
+  assert.equal(output.includes('C'.repeat(301)), false, 'code is truncated to 300 chars');
+  assert.equal(output.includes('status_marker'), false, 'non-integer statusCode is dropped');
+  assert.equal(output.includes('reason_object_marker'), false, 'object reason is dropped');
+  assert.equal(output.includes('field_object_marker'), false, 'object field is dropped');
 });
 
 test('orders are refused when the key is not a Test Mode key', async (t) => {

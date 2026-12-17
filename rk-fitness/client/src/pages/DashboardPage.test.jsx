@@ -71,6 +71,27 @@ const EXPIRED_MEMBERSHIP = {
   createdAt: '2024-01-01T00:00:00.000Z',
 };
 
+const SCHEDULED_MEMBERSHIP = {
+  id: 'membership-scheduled',
+  status: 'Active',
+  state: 'scheduled',
+  startDate: '2027-01-15T00:00:00.000Z',
+  endDate: '2028-01-14T00:00:00.000Z',
+  plan: YEARLY_PLAN,
+  remainingDays: 366,
+  createdAt: '2026-12-01T00:00:00.000Z',
+};
+
+const overviewFor = (membership, extra = {}) => ({
+  membership,
+  current: membership && membership.status === 'Active' ? membership : null,
+  scheduled: [],
+  pending: membership && membership.status === 'Pending' ? membership : null,
+  expired: membership && membership.status === 'Expired' ? membership : null,
+  totalRemainingDays: membership?.remainingDays || 0,
+  ...extra,
+});
+
 const PAYMENT = {
   id: 'payment-1',
   amount: 899900,
@@ -82,9 +103,9 @@ const PAYMENT = {
   reference: 'pay_test_123',
 };
 
-const renderDashboard = () =>
+const renderDashboard = (initialEntries = ['/dashboard']) =>
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={initialEntries}>
       <DashboardPage />
     </MemoryRouter>
   );
@@ -96,7 +117,7 @@ beforeEach(() => {
   cleanup();
   currentUser = BASE_USER;
 
-  getMyMembership.mockReset().mockResolvedValue(ACTIVE_MEMBERSHIP);
+  getMyMembership.mockReset().mockResolvedValue(overviewFor(ACTIVE_MEMBERSHIP));
   getMembershipHistory.mockReset().mockResolvedValue([ACTIVE_MEMBERSHIP]);
   getPaymentHistory.mockReset().mockResolvedValue([PAYMENT]);
   updateProfileRequest.mockReset();
@@ -117,6 +138,21 @@ describe('dashboard shell', () => {
 
     await userEvent.setup().click(screen.getByRole('button', { name: /Logout/i }));
     expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  test('shows a redirect notice from route state and lets the member dismiss it', async () => {
+    const notice = 'Admin access is required for that page.';
+    renderDashboard([{ pathname: '/dashboard', state: { notice } }]);
+
+    expect((await screen.findByRole('status')).textContent).toContain(notice);
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Dismiss notification' }));
+    expect(screen.queryByText(notice)).toBeNull();
+  });
+
+  test('does not show a route notice when none was provided', async () => {
+    renderDashboard();
+    expect(await screen.findByText(/Welcome, Rohan Kulkarni/i)).toBeTruthy();
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
   test('shows independent loading states for both history sections', async () => {
@@ -162,7 +198,7 @@ describe('membership summary states', () => {
   });
 
   test('pending membership shows the awaiting-payment message and Browse Plans', async () => {
-    getMyMembership.mockResolvedValue(PENDING_MEMBERSHIP);
+    getMyMembership.mockResolvedValue(overviewFor(PENDING_MEMBERSHIP));
     renderDashboard();
     const section = sectionFor('My Membership');
 
@@ -174,7 +210,7 @@ describe('membership summary states', () => {
   });
 
   test('expired membership shows dates and a Renew Membership link', async () => {
-    getMyMembership.mockResolvedValue(EXPIRED_MEMBERSHIP);
+    getMyMembership.mockResolvedValue(overviewFor(EXPIRED_MEMBERSHIP));
     renderDashboard();
     const section = sectionFor('My Membership');
 
@@ -188,13 +224,65 @@ describe('membership summary states', () => {
   });
 
   test('no-membership state offers a plan choice', async () => {
-    getMyMembership.mockResolvedValue(null);
+    getMyMembership.mockResolvedValue(overviewFor(null));
     renderDashboard();
     const section = sectionFor('My Membership');
 
     expect(await within(section).findByText(/No Membership/i)).toBeTruthy();
     expect(
       within(section).getByRole('link', { name: /Choose a Plan/i }).getAttribute('href')
+    ).toBe('/plans');
+  });
+
+  test('a scheduled renewal is shown separately from the current term', async () => {
+    getMyMembership.mockResolvedValue(
+      overviewFor(ACTIVE_MEMBERSHIP, {
+        scheduled: [SCHEDULED_MEMBERSHIP],
+        totalRemainingDays: 614,
+      })
+    );
+    renderDashboard();
+    const section = sectionFor('My Membership');
+
+    expect(await within(section).findByText('Active')).toBeTruthy();
+    expect(within(section).getByText('15 Jan 2026')).toBeTruthy();
+    expect(within(section).getByText('14 Jan 2027')).toBeTruthy();
+    expect(within(section).getByText('248')).toBeTruthy();
+
+    expect(within(section).getByText('Scheduled Renewal')).toBeTruthy();
+    expect(within(section).getByText('Scheduled')).toBeTruthy();
+    expect(within(section).getByText('15 Jan 2027')).toBeTruthy();
+    expect(within(section).getByText('14 Jan 2028')).toBeTruthy();
+    expect(within(section).getAllByText('Yearly')).toHaveLength(2);
+  });
+
+  test('a scheduled-only membership is never presented as current', async () => {
+    getMyMembership.mockResolvedValue(
+      overviewFor(null, { scheduled: [SCHEDULED_MEMBERSHIP], totalRemainingDays: 366 })
+    );
+    renderDashboard();
+    const section = sectionFor('My Membership');
+
+    expect(await within(section).findByText('Scheduled Renewal')).toBeTruthy();
+    expect(within(section).queryByText(/No Membership/i)).toBeNull();
+    expect(within(section).queryByText('Active')).toBeNull();
+    expect(
+      within(section).getByRole('link', { name: /Renew Membership/i }).getAttribute('href')
+    ).toBe('/plans');
+  });
+
+  test('an unpaid renewal is surfaced alongside the current term', async () => {
+    getMyMembership.mockResolvedValue(
+      overviewFor(ACTIVE_MEMBERSHIP, { pending: PENDING_MEMBERSHIP })
+    );
+    renderDashboard();
+    const section = sectionFor('My Membership');
+
+    expect(await within(section).findByText(/unpaid renewal checkout/i)).toBeTruthy();
+    expect(
+      within(section)
+        .getByRole('link', { name: /Review Pending Purchase/i })
+        .getAttribute('href')
     ).toBe('/plans');
   });
 });
@@ -209,6 +297,28 @@ describe('membership history', () => {
     expect(within(section).getAllByText('15 Jan 2026')).toHaveLength(2);
     expect(within(section).getByText('14 Jan 2027')).toBeTruthy();
     expect(within(section).getByText('248')).toBeTruthy();
+  });
+
+  test('labels a future paid term as Scheduled in history', async () => {
+    getMembershipHistory.mockResolvedValue([SCHEDULED_MEMBERSHIP]);
+    renderDashboard();
+    const section = sectionFor('Membership History');
+
+    expect(await within(section).findByText('Scheduled')).toBeTruthy();
+    expect(within(section).queryByText('Active')).toBeNull();
+    expect(within(section).getByText('15 Jan 2027')).toBeTruthy();
+    expect(within(section).getByText('14 Jan 2028')).toBeTruthy();
+  });
+
+  test('labels a closed unpaid checkout separately from an expired term', async () => {
+    getMembershipHistory.mockResolvedValue([
+      { ...EXPIRED_MEMBERSHIP, state: 'closed', startDate: null, endDate: null },
+    ]);
+    renderDashboard();
+    const section = sectionFor('Membership History');
+
+    expect(await within(section).findByText('Closed')).toBeTruthy();
+    expect(within(section).queryByText('Expired')).toBeNull();
   });
 
   test('shows a safe empty state', async () => {
@@ -275,6 +385,33 @@ describe('payment history', () => {
 
     expect(await within(section).findByText('Plan unavailable')).toBeTruthy();
     expect(within(section).getAllByText('—').length).toBeGreaterThan(0);
+  });
+
+  test('labels simulated Demo payments distinctly from Razorpay rows', async () => {
+    getPaymentHistory.mockResolvedValue([
+      {
+        ...PAYMENT,
+        id: 'payment-demo',
+        reference: 'demo_pay_abc123',
+        provider: 'DEMO',
+        simulated: true,
+      },
+      {
+        ...PAYMENT,
+        id: 'payment-razorpay',
+        reference: 'pay_test_456',
+        provider: 'RAZORPAY',
+        simulated: false,
+      },
+    ]);
+    renderDashboard();
+    const section = sectionFor('Payment History');
+
+    expect(await within(section).findByText('demo_pay_abc123')).toBeTruthy();
+    expect(within(section).getByText('Demo (Simulated)')).toBeTruthy();
+    expect(within(section).getByText('Razorpay')).toBeTruthy();
+    expect(within(section).getByText(/no real money was charged/i)).toBeTruthy();
+    expect(within(section).getByText('pay_test_456')).toBeTruthy();
   });
 
   test('preserves every backend payment status', async () => {

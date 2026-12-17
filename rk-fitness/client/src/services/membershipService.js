@@ -12,7 +12,16 @@ export const purchaseMembership = async (planId) => {
 export const getMyMembership = async () => {
   try {
     const { data } = await api.get('/memberships/my-membership');
-    return data.membership;
+    // `membership` remains the primary (current/pending/expired) record; the explicit views
+    // let the dashboard show a scheduled renewal without confusing it with today's term.
+    return {
+      membership: data.membership || null,
+      current: data.current || null,
+      scheduled: data.scheduled || [],
+      pending: data.pending || null,
+      expired: data.expired || null,
+      totalRemainingDays: data.totalRemainingDays || 0,
+    };
   } catch (error) {
     throw new Error(getApiErrorMessage(error, 'Could not load your membership.'));
   }

@@ -88,6 +88,23 @@ const createPayment = (user, overrides = {}) => {
   });
 };
 
+const createDemoPayment = (user, overrides = {}) => {
+  seq += 1;
+  return Payment.create({
+    userId: user._id,
+    membershipId: new mongoose.Types.ObjectId(),
+    planId: new mongoose.Types.ObjectId(),
+    provider: 'DEMO',
+    simulated: true,
+    demoOrderId: `demo_order_adminapi_${RUN}_${seq}`,
+    demoPaymentId: `demo_pay_adminapi_${RUN}_${seq}`,
+    amount: 10000,
+    currency: 'INR',
+    status: 'Captured',
+    ...overrides,
+  });
+};
+
 // Native update bypasses Mongoose timestamps so a fixture can sit in a chosen month.
 const createPaymentAt = async (user, createdAt, overrides = {}) => {
   const payment = await createPayment(user, overrides);
@@ -227,6 +244,8 @@ test('dashboard response exposes the expected shape', async () => {
     'expiredMemberships',
     'grossCapturedRevenue',
     'pendingMemberships',
+    'simulatedCapturedPayments',
+    'simulatedGrossCapturedRevenue',
     'totalMembers',
   ]);
 
@@ -238,6 +257,8 @@ test('dashboard response exposes the expected shape', async () => {
     'expiredMemberships',
     'capturedPayments',
     'grossCapturedRevenue',
+    'simulatedCapturedPayments',
+    'simulatedGrossCapturedRevenue',
   ]) {
     assert.equal(Number.isInteger(body.metrics[key]), true, `${key} must be an integer`);
     assert.ok(body.metrics[key] >= 0, `${key} must be non-negative`);
@@ -785,7 +806,9 @@ test('recentTransactions serializes the real member, plan, paise amount and refe
     'id',
     'memberName',
     'planName',
+    'provider',
     'reference',
+    'simulated',
     'status',
   ]);
   assert.equal(entry.memberName, user.name);
@@ -793,6 +816,8 @@ test('recentTransactions serializes the real member, plan, paise amount and refe
   assert.equal(entry.amount, 899900);
   assert.equal(entry.currency, 'INR');
   assert.equal(entry.status, 'Captured');
+  assert.equal(entry.provider, 'RAZORPAY');
+  assert.equal(entry.simulated, false);
   assert.equal(entry.reference, payment.razorpayPaymentId);
   assert.notEqual(entry.reference, payment.razorpayOrderId);
 
@@ -824,6 +849,52 @@ test('recentTransactions handles a null reference and deleted member/plan safely
   assert.equal(entry.amount, 12345);
   assert.equal(entry.currency, 'INR');
   assert.equal(entry.status, 'Failed');
+});
+
+test('dashboard reports simulated Demo totals separately and labels recent transactions', async () => {
+  const before = await metrics();
+  const user = await createUser('demo-dashboard', 'user');
+  const plan = await createPlan('demo-dashboard');
+  const demo = await createDemoPayment(user, {
+    planId: plan._id,
+    amount: 25000,
+    status: 'Captured',
+  });
+  const real = await createPayment(user, {
+    planId: plan._id,
+    amount: 10000,
+    status: 'Captured',
+  });
+
+  const after = await metrics();
+  assert.equal(after.capturedPayments - before.capturedPayments, 2);
+  assert.equal(after.grossCapturedRevenue - before.grossCapturedRevenue, 35000);
+  assert.equal(after.simulatedCapturedPayments - before.simulatedCapturedPayments, 1);
+  assert.equal(
+    after.simulatedGrossCapturedRevenue - before.simulatedGrossCapturedRevenue,
+    25000
+  );
+
+  const body = await dashboard();
+  const demoEntry = body.recentTransactions.find((row) => row.id === demo._id.toString());
+  assert.ok(demoEntry);
+  assert.equal(demoEntry.provider, 'DEMO');
+  assert.equal(demoEntry.simulated, true);
+  assert.equal(demoEntry.reference, demo.demoPaymentId);
+  assert.equal(demoEntry.amount, 25000);
+  assert.equal(demoEntry.memberName, user.name);
+  assert.equal(demoEntry.planName, plan.name);
+  const demoSerialized = JSON.stringify(demoEntry);
+  assert.equal(demoSerialized.includes(demo.demoOrderId), false);
+  assert.equal(demoSerialized.includes('demoOrderId'), false);
+  assert.equal(demoSerialized.includes('demoPaymentId'), false);
+
+  const realEntry = body.recentTransactions.find((row) => row.id === real._id.toString());
+  assert.ok(realEntry);
+  assert.equal(realEntry.provider, 'RAZORPAY');
+  assert.equal(realEntry.simulated, false);
+  assert.equal(realEntry.reference, real.razorpayPaymentId);
+  assert.equal(realEntry.amount, 10000);
 });
 
 // --- Admin users listing ---
@@ -1818,12 +1889,16 @@ test('GET /api/admin/payments keeps paise amounts, preserves fields and hides in
     'member',
     'membershipId',
     'plan',
+    'provider',
     'reference',
+    'simulated',
     'status',
   ]);
   assert.equal(entry.amount, 123456, 'amount must stay in paise');
   assert.equal(entry.currency, 'INR');
   assert.equal(entry.status, 'Failed');
+  assert.equal(entry.provider, 'RAZORPAY');
+  assert.equal(entry.simulated, false);
   assert.equal(entry.reference, null);
   assert.equal(entry.membershipId, membership._id.toString());
   assert.deepEqual(entry.member, {
@@ -1846,6 +1921,77 @@ test('GET /api/admin/payments keeps paise amounts, preserves fields and hides in
   assert.equal(serialized.includes('"userId"'), false);
   assert.equal(serialized.includes('"planId"'), false);
   assert.equal(serialized.includes('__v'), false);
+});
+
+test('GET /api/admin/payments labels Demo rows and searches their synthetic reference', async () => {
+  const user = await createUser('payments-demo-shape', 'user');
+  const plan = await createPlan('payments-demo-shape');
+  const demo = await createDemoPayment(user, {
+    planId: plan._id,
+    amount: 15000,
+    status: 'Captured',
+  });
+
+  const res = await adminPaymentsRequest(`?search=${encodeURIComponent(demo.demoPaymentId)}`);
+  assert.equal(res.status, 200);
+  const entry = res.body.payments.find((candidate) => candidate.id === demo._id.toString());
+  assert.ok(entry);
+
+  assert.deepEqual(Object.keys(entry).sort(), [
+    'amount',
+    'createdAt',
+    'currency',
+    'id',
+    'member',
+    'membershipId',
+    'plan',
+    'provider',
+    'reference',
+    'simulated',
+    'status',
+  ]);
+  assert.equal(entry.provider, 'DEMO');
+  assert.equal(entry.simulated, true);
+  assert.equal(entry.reference, demo.demoPaymentId);
+  assert.equal(entry.amount, 15000);
+  assert.equal(entry.currency, 'INR');
+  assert.equal(entry.status, 'Captured');
+
+  const serialized = JSON.stringify(entry);
+  assert.equal(serialized.includes(demo.demoOrderId), false);
+  assert.equal(serialized.includes('demoOrderId'), false);
+  assert.equal(serialized.includes('demoPaymentId'), false);
+  assert.equal(serialized.includes('razorpayPaymentId'), false);
+});
+
+test('GET /api/admin/payments treats legacy rows without provider as non-simulated Razorpay', async () => {
+  seq += 1;
+  const user = await createUser('payments-legacy-shape', 'user');
+  const orderId = `order_adminapi_legacy_${RUN}_${seq}`;
+  const paymentId = `pay_adminapi_legacy_${RUN}_${seq}`;
+  const inserted = await Payment.collection.insertOne({
+    userId: user._id,
+    membershipId: new mongoose.Types.ObjectId(),
+    planId: new mongoose.Types.ObjectId(),
+    razorpayOrderId: orderId,
+    razorpayPaymentId: paymentId,
+    amount: 4200,
+    currency: 'INR',
+    status: 'Captured',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  });
+
+  const res = await adminPaymentsRequest(`?search=${encodeURIComponent(paymentId)}`);
+  assert.equal(res.status, 200);
+  const entry = res.body.payments.find(
+    (candidate) => candidate.id === inserted.insertedId.toString()
+  );
+  assert.ok(entry);
+  assert.equal(entry.provider, 'RAZORPAY');
+  assert.equal(entry.simulated, false);
+  assert.equal(entry.reference, paymentId);
+  assert.equal(JSON.stringify(entry).includes(orderId), false);
 });
 
 test('GET /api/admin/payments returns valid pagination for an empty result set', async () => {

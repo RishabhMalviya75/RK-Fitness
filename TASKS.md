@@ -159,12 +159,33 @@ Approved: official `razorpay` SDK, a new `POST /api/payments/create-order` endpo
 ### Known issue — intermittent full-suite instability (documented, not root-caused)
 Observed in this project across repeated `npm test` runs: sometimes all files pass, sometimes a test file fails wholesale (8 then 13 tests), and one run hung past 550s. The user separately reports six consecutive 51/51 runs, which this has not reproduced or contradicted with evidence. Identified and fixed along the way: a 409 test that counted `Pending` rows globally instead of per user, racing other files. Ruled out: cross-process connection teardown (each file runs in its own process). Not ruled out: shared test database with `cleanupUsers()` deleting `test.*` users mid-run. **Update 2026-12-11 (Stage 2): a likely cause of the hangs was found.** Killed/timed-out test runs leave orphaned `node.exe` processes alive; 13 had accumulated, each holding an Atlas connection and an HTTP listener. A suite run that hung past 300s completed in 13s immediately after killing them. Before investigating a hang, check for and clear stale `node.exe` processes. Treat suite-wide green counts as provisional until this is investigated; do not chase it with repeated full-suite runs.
 
+## Phase 9: Testing, Security Audit & Bug Fixing (2026-12-15)
+- [x] 9.1 Read-only test infrastructure inventory
+- [x] 9.2 Test infrastructure stabilization: per-suite test database isolation, safer server teardown, test lifecycle corrections
+- [x] 9.3 API error handling: malformed JSON, oversized requests, correct HTTP error mapping (`tests/errorHandling.test.js`)
+- [x] 9.4 Pending checkout and purchase lifecycle corrections (`utils/pendingPurchase.js`, `utils/startCheckout.js`)
+- [x] 9.5 Membership state correctness and purchase-time `planSnapshot` duration
+- [x] 9.6 PRD coverage, E2E and responsive testing work (`tests/prdScenarios.test.js`)
+- [x] 9.7 Security and dependency remediation: Mongoose upgraded to 9.13.4, MongoDB driver 7.9.1, `npm audit --omit=dev` 0 vulnerabilities in both packages (commit `1159984`)
+- [x] Transaction reliability: `confirmPayment` now returns the committed transaction result instead of throwing a stray 409 after commit (`utils/paymentConfirmation.js`); `success` path verified by `paymentVerify` 31/31
+- [x] Distinct-purchase concurrency proof: `tests/paymentConcurrency.test.js` (1/1) — two different purchases for the same user confirmed concurrently land sequentially via the `membershipActivationVersion` write-conflict retry; fixture corrected in 9.8 to respect the `one_pending_per_user` index (one open checkout, one closed `Expired` row)
+- [x] Final regression (2026-12-15): backend 273/273 across 15 files; frontend 67/67 (vitest); production build exit 0
+- [x] Follow-up audit (2026-12-15): render the admin-access redirect notice on the member dashboard, invalidate stale in-flight payments requests when a date range becomes invalid, correct README/`.env.example` for explicit admin provisioning (`npm run seed:admin` plus optional startup seed), Render/Vercel environment split and architecture, health endpoint, and Razorpay Test Mode/webhook setup. Final regression after changes: backend 293/293 (20 files), frontend 75/75 (6 files), production build exit 0, `npm audit --omit=dev` 0 vulnerabilities.
+- [x] Simulation-first Demo Mode + provider isolation (2026-12-15): server-only `PAYMENT_PROVIDER` selection (`DEMO` default, fail-closed unless `DEMO_PAYMENTS_ENABLED=true`, refused in `NODE_ENV=production`); optional isolated Razorpay Test Mode; `POST /api/payments/demo/confirm` and `/demo/fail` use shared transaction/idempotent activation and synthetic `demo_order_`/`demo_pay_` ids; provider-aware Payment schema with partial unique indexes (`config/paymentIndexes.js`); Razorpay `/verify` and webhook refuse/ignore Demo records; member/admin UI labels simulated vs Razorpay and admin overview reports the simulated subset separately; `/api/health` reports safe provider state; synthetic fixtures in `server/fixtures/synthetic.js` with reserved `example.test` data and scoped cleanup. Regression: backend 321/321 (24 files, controlled concurrency 4), frontend 88/88 (7 files), production build exit 0, `npm audit --omit=dev` 0 vulnerabilities both packages, bundle secret scan clean.
+- [ ] Hosted Demo Mode on Preview: current Render backend runs `NODE_ENV=production`, where Demo Mode intentionally fails closed; enabling a hosted demo needs owner approval for a separate non-production service/environment (`NODE_ENV` non-production, `PAYMENT_PROVIDER=DEMO`, `DEMO_PAYMENTS_ENABLED=true`, matching `CLIENT_URL`). No Render/Vercel settings or deployments were changed.
+- [ ] Real Razorpay Test Mode checkout/payment/webhook end-to-end: blocked externally because Razorpay returns `400 BAD_REQUEST_ERROR` (`Access Denied`) for the configured Test Mode keys (both Render and local direct API); do not bypass. Webhook registration with matching secret remains an owner dashboard step.
+- [ ] Real Razorpay webhook delivery not verified (tests stub the gateway)
+- [x] Browser E2E suite added (`client/e2e/`, `client/playwright.config.js`): Playwright 1.66.0, `npm run test:e2e`; 15 tests x 2 projects (Desktop Chrome + Pixel 7) = 29 passed, 1 skipped (mobile-only test not applicable on desktop), 2026-12-15. Covers public pages, route guards, member/admin dashboards with stubbed `/api/auth/me` + dashboard endpoints, and live `/api/plans` fetch. No real payment/checkout run.
+- [x] Release blocker resolution (2026-12-15): `client/src/pages/MembershipPlansPage.test.jsx` syntax errors (missing `(` on two regex matchers) repaired — file now collects and passes **21/21**; `server/tests/paymentIndexes.test.js` fixture made deterministic (test 2 clears rows created by test 1 before building the legacy unique index, which treated missing `razorpayOrderId` as duplicate null). Verified: backend **325/325** (24 files, `node --test --test-concurrency=1 tests/*.test.js`, 0 skipped), frontend **90/90** (7 files), production build exit 0 (378.60 kB js / 112.16 kB gzip), `npm audit --omit=dev` 0 vulnerabilities both packages, `git diff --check` clean.
+- [ ] `refund.processed` does not revoke an Active membership (open business question)
+- [ ] Deployment work (HTTPS, hosted env, production webhook registration) — Phase 10
+
 ## Upcoming Phases
 - [ ] Phase 2: Frontend Development (Reusable Components & Public Pages)
 - [x] Phase 4: User Authentication & Authorization (verified except browser testing; admin seeded, RBAC audited)
-- [~] Phase 5: Membership Plan Management & Core Membership APIs (code complete; DB integration tests pass 47/47)
-- [~] Phase 6: Razorpay Payment Integration (Stages 1-5 of 7 complete; see Phase 6 section below)
-- [ ] Phase 7: User Dashboard
-- [ ] Phase 8: Admin Dashboard
-- [ ] Phase 9: Testing, Security Audit & Bug Fixing
+- [x] Phase 5: Membership Plan Management & Core Membership APIs
+- [x] Phase 6: Razorpay Payment Integration (Stages 1-5 complete; real webhook delivery unverified)
+- [x] Phase 7: User Dashboard
+- [x] Phase 8: Admin Dashboard
+- [~] Phase 9: Testing, Security Audit & Bug Fixing (9.8 final regression green; browser E2E suite added 2026-12-15; real webhook delivery remains unverified)
 - [ ] Phase 10: Production Deployment

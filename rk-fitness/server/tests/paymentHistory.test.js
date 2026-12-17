@@ -187,6 +187,47 @@ test('a deleted plan does not break the response and yields plan: null', async (
   assert.equal(body.payments[0].plan, null);
 });
 
+test('purchase history keeps the snapshot after the plan is renamed and deleted', async () => {
+  const { user, token } = await asUser('snapshot history');
+  const snapPlan = await Plan.create({
+    name: `${TEST_PLAN_PREFIX}Snapshot Six`,
+    durationInMonths: 6,
+    price: 4999,
+    description: 'Snapshot history plan',
+  });
+  const payment = await seedPayment(user, {
+    planId: snapPlan._id,
+    planSnapshot: {
+      planId: snapPlan._id,
+      name: `${TEST_PLAN_PREFIX}Snapshot Six`,
+      durationInMonths: 6,
+      amount: 899900,
+    },
+  });
+
+  await Plan.updateOne({ _id: snapPlan._id }, { $set: { name: `${TEST_PLAN_PREFIX}Renamed` } });
+  let { body } = await getHistory(token);
+  let item = body.payments.find((p) => p.id === payment._id.toString());
+  assert.deepEqual(item.plan, {
+    id: snapPlan._id.toString(),
+    name: `${TEST_PLAN_PREFIX}Snapshot Six`,
+    durationInMonths: 6,
+  });
+
+  await Plan.deleteOne({ _id: snapPlan._id });
+  ({ body } = await getHistory(token));
+  item = body.payments.find((p) => p.id === payment._id.toString());
+  assert.deepEqual(
+    item.plan,
+    {
+      id: snapPlan._id.toString(),
+      name: `${TEST_PLAN_PREFIX}Snapshot Six`,
+      durationInMonths: 6,
+    },
+    'a valid snapshot is not invalidated by plan deletion'
+  );
+});
+
 test('at most 50 payments are returned', async () => {
   const { user, token } = await asUser('limit');
   const docs = Array.from({ length: 55 }, (_, i) => {
@@ -222,7 +263,9 @@ test('sensitive fields are not exposed', async () => {
     'id',
     'membershipId',
     'plan',
+    'provider',
     'reference',
+    'simulated',
     'status',
   ]);
   const raw = JSON.stringify(body);
@@ -264,5 +307,6 @@ test('database errors follow the existing error-handler behaviour', async (t) =>
   const { status, body } = await getHistory(token);
   assert.equal(status, 500);
   assert.equal(body.success, false);
-  assert.equal(body.message, 'simulated database failure');
+  assert.equal(body.message, 'Internal server error');
+  assert.equal(JSON.stringify(body).includes('simulated database failure'), false);
 });

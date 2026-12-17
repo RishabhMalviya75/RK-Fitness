@@ -7,6 +7,7 @@ const {
   computeMembershipStart,
   computeMembershipWindow,
   remainingDays,
+  remainingDaysAcross,
   isExpired,
 } = require('../utils/membershipDates');
 
@@ -99,6 +100,67 @@ test('remainingDays rounds up partial days and floors at zero', () => {
   assert.equal(remainingDays(new Date(now.getTime() + 1000), now), 1);
   assert.equal(remainingDays(utc(2026, 5, 9), now), 0);
   assert.equal(remainingDays(null, now), 0);
+});
+
+test('remainingDaysAcross counts overlapping intervals once', () => {
+  const now = utc(2026, 5, 10);
+  const total = remainingDaysAcross(
+    [
+      { startDate: utc(2026, 5, 1), endDate: utc(2026, 5, 20) },
+      { startDate: utc(2026, 5, 15), endDate: utc(2026, 6, 1) },
+    ],
+    now
+  );
+  assert.equal(total, 22, 'union runs from now to 1 June, not 10 + 17 days');
+});
+
+test('remainingDaysAcross preserves adjacent terms without double-counting the boundary', () => {
+  const now = utc(2026, 5, 10);
+  const total = remainingDaysAcross(
+    [
+      { startDate: utc(2026, 5, 1), endDate: utc(2026, 5, 20) },
+      { startDate: utc(2026, 5, 20), endDate: utc(2026, 6, 9) },
+    ],
+    now
+  );
+  assert.equal(total, 30);
+});
+
+test('remainingDaysAcross excludes gaps and clips past intervals to now', () => {
+  const now = utc(2026, 5, 10);
+  assert.equal(
+    remainingDaysAcross(
+      [
+        { startDate: utc(2026, 5, 1), endDate: utc(2026, 5, 15) },
+        { startDate: utc(2026, 5, 20), endDate: utc(2026, 5, 25) },
+      ],
+      now
+    ),
+    10,
+    '5 covered days after now plus 5 later days; the gap is not paid time'
+  );
+  assert.equal(
+    remainingDaysAcross([{ startDate: utc(2026, 5, 1), endDate: utc(2026, 5, 15) }], now),
+    5
+  );
+});
+
+test('remainingDaysAcross ignores missing, invalid and fully past intervals', () => {
+  const now = utc(2026, 5, 10);
+  assert.equal(remainingDaysAcross([], now), 0);
+  assert.equal(remainingDaysAcross(null, now), 0);
+  assert.equal(
+    remainingDaysAcross(
+      [
+        { startDate: null, endDate: utc(2026, 5, 20) },
+        { startDate: utc(2026, 5, 1), endDate: null },
+        { startDate: 'not-a-date', endDate: utc(2026, 5, 20) },
+        { startDate: utc(2026, 5, 1), endDate: utc(2026, 5, 9) },
+      ],
+      now
+    ),
+    0
+  );
 });
 
 test('isExpired is true at and after endDate', () => {

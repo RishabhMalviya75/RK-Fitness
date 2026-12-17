@@ -9,6 +9,10 @@ const WebhookEvent = require('../models/WebhookEvent');
 const razorpay = require('../config/razorpay');
 const { verifyWebhookSignature } = require('../utils/verifySignature');
 const { confirmPayment, ConfirmationError } = require('../utils/paymentConfirmation');
+const {
+  expireStalePendingMemberships,
+  closePendingMembership,
+} = require('../utils/pendingPurchase');
 
 const ENGINE = 'node';
 // A Processing row older than this is treated as a crash leftover and may be reclaimed.
@@ -66,7 +70,7 @@ const claimAuditRow = async ({ eventId, eventType, orderId, paymentId }) => {
         razorpayPaymentId: paymentId,
       },
     },
-    { new: true }
+    { returnDocument: 'after' }
   );
   if (!reclaimed) {
     // Either the first delivery created the row between our two reads, or another retry
@@ -101,7 +105,11 @@ const handleCaptured = async ({ row, orderId, paymentId, payload }) => {
     throw new ConfirmationError(502, 'Could not confirm the payment with the gateway');
   }
 
-  await confirmPayment({
+  // The gateway has confirmed capture, so a stale checkout may be closed first: confirmPayment
+  // revives a closed Pending row, and capture always wins over expiry.
+  await expireStalePendingMemberships({ membershipId: payment.membershipId });
+
+  const confirmResult = await confirmPayment({
     expectedUserId: payment.userId,
     razorpayOrderId: payment.razorpayOrderId,
     razorpayPaymentId: paymentId || gatewayPayment.id,
@@ -109,7 +117,7 @@ const handleCaptured = async ({ row, orderId, paymentId, payload }) => {
     provenance: 'webhook',
   });
 
-  return { status: 'Processed', paymentStatus: 'Captured', activated: true };
+  return { status: 'Processed', paymentStatus: 'Captured', activated: confirmResult.activated };
 };
 
 const handleFailed = async ({ orderId, paymentId }) => {
@@ -125,10 +133,24 @@ const handleFailed = async ({ orderId, paymentId }) => {
       $or: [{ razorpayPaymentId: { $exists: false } }, { razorpayPaymentId: null }, { razorpayPaymentId: paymentId }],
     },
     { $set: { status: 'Failed', ...(paymentId ? { razorpayPaymentId: paymentId } : {}) } },
-    { new: true }
+    { returnDocument: 'after' }
   );
 
-  if (!updated) return { status: 'Ignored', error: 'Payment already settled; failure not applied' };
+  if (!updated) {
+    // A retry may arrive after the Payment was already marked Failed (for example, the first
+    // attempt released the slot but its audit write failed). Releasing is idempotent; a
+    // Captured/Refunded row is still never touched.
+    const current = await Payment.findById(payment._id);
+    if (current && current.status === 'Failed') {
+      await closePendingMembership(payment.membershipId);
+      return { status: 'Processed', paymentStatus: 'Failed' };
+    }
+    return { status: 'Ignored', error: 'Payment already settled; failure not applied' };
+  }
+
+  // Verified failure releases the single pending slot. The Payment row stays Failed forever,
+  // and the membership keeps null dates so it is visibly a closed checkout, not a term.
+  await closePendingMembership(payment.membershipId);
   return { status: 'Processed', paymentStatus: 'Failed' };
 };
 
@@ -213,12 +235,13 @@ const receiveWebhook = async (req, res) => {
     if (claimed.duplicate) {
       // Processed/Ignored and a final failure are done and acknowledged. A live Processing row
       // belongs to another delivery right now: not acknowledged, since it may still fail.
+      // On replay/duplicate, the activation is a no-op: the membership is already Active.
       const settled = ['Processed', 'Ignored'].includes(claimed.row.status);
       const finalFailure = claimed.row.status === 'Failed' && !claimed.row.retryable;
       const done = settled || finalFailure;
       return res
         .status(done ? 200 : 500)
-        .json({ success: done, status: done ? claimed.row.status : 'Retry' });
+        .json({ success: done, status: done ? claimed.row.status : 'Retry', activated: false });
     }
   } catch (error) {
     if (error && error.code === 11000) {
@@ -263,7 +286,7 @@ const receiveWebhook = async (req, res) => {
     }
   ).catch(() => {});
 
-  return res.status(200).json({ success: true, status: outcome.status });
+  return res.status(200).json({ success: true, status: outcome.status, activated: outcome.activated });
 };
 
 module.exports = { receiveWebhook, ENGINE };
